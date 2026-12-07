@@ -1,0 +1,11 @@
+appname               = steamcache
+version               = 1.0.0
+display_name          = Steam 缓存库
+desc                  = 飞牛 NAS 专用 Steam 游戏缓存库控制台：实时监控网络速率、峰值与磁盘写入速率（含 Steam 风格双图层详情图），支持中英文商店搜索、我的游戏库一键匹配、优先下载队列、缓存索引防重复下载及定时增量轮询。
+changelog             = 1.0.0：首发原生 FPK 版本，完整移植桌面端全部功能。
+platform              = x86
+source                = thirdparty
+maintainer            = jigongke
+distributor           = jigongke
+desktop_uidir         = ui
+desktop_applaunchname = steamcache.Application

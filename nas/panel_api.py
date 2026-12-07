@@ -1,0 +1,660 @@
+#!/usr/bin/env python3
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+BASE_DIR = "/vol1/1000/游戏缓存/steamprefill"
+CACHE_DIR = "/vol1/1000/游戏缓存/lancache/cache"
+ACCESS_LOG = "/vol1/1000/游戏缓存/lancache/logs/access.log"
+LOG_FILE = os.path.join(BASE_DIR, "prefill.log")
+APPS_FILE = os.path.join(BASE_DIR, "SteamPrefill-3.7.2-linux-x64/Config/selectedAppsToPrefill.json")
+DEPOTS_FILE = os.path.join(BASE_DIR, "SteamPrefill-3.7.2-linux-x64/Config/successfullyDownloadedDepots.json")
+QUEUE_FILE = os.path.join(BASE_DIR, "queue_apps.json")
+NAMES_FILE = os.path.join(BASE_DIR, "app_names.json")
+INDEX_FILE = os.path.join(BASE_DIR, "cache_index.json")
+OWNED_FILE = os.path.join(BASE_DIR, "游戏列表.txt")
+RUN_SCRIPT = os.path.join(BASE_DIR, "run-prefill.sh")
+PRIORITY_SCRIPT = os.path.join(BASE_DIR, "run-priority.sh")
+CRON_FILE = "/etc/cron.d/steamprefill"
+LOCK_FILE = "/var/lock/steamprefill.lock"
+
+DEFAULT_NAMES = {
+    "1238810": "Battlefield V (战地风云 5)",
+    "1867240": "WARDOGS",
+    "236390": "War Thunder (战争雷霆)",
+    "381210": "Dead by Daylight (黎明杀机)",
+    "730": "Counter-Strike 2 (CS2)",
+    "413150": "Stardew Valley (星露谷物语)",
+}
+
+STATE_LOCK = threading.Lock()
+SPEED_HISTORY = [0.0] * 60
+CURRENT_SPEED_MB = 0.0
+PEAK_SPEED_MB = 0.0
+CURRENT_DISK_MB = 0.0
+HISTORY_POINTS = [{"ts": "--:--:--", "game": "", "net_mb": 0.0, "disk_mb": 0.0} for _ in range(60)]
+CACHE_BYTES = 0
+VOL1_FREE_BYTES = 0
+WORKER_RUNNING = False
+CACHE_INDEX = {"completed_appids": [], "depots_done": [], "depot_bytes": {}}
+
+
+def load_names():
+    names = dict(DEFAULT_NAMES)
+    if os.path.exists(NAMES_FILE):
+        try:
+            with open(NAMES_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    names.update({str(k): str(v) for k, v in data.items()})
+        except Exception:
+            pass
+    return names
+
+
+def save_names(names):
+    tmp = NAMES_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(names, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, NAMES_FILE)
+
+
+def _read_id_list(path):
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return [int(x) for x in data if str(x).isdigit()]
+    except Exception:
+        return []
+
+
+def _write_id_list(path, appids):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(appids, f)
+    os.replace(tmp, path)
+
+
+def load_queue_apps():
+    if os.path.exists(QUEUE_FILE):
+        return _read_id_list(QUEUE_FILE)
+    apps = _read_id_list(APPS_FILE)
+    if apps:
+        _write_id_list(QUEUE_FILE, apps)
+    return apps
+
+
+def save_queue_apps(appids, sync_cfg=True):
+    _write_id_list(QUEUE_FILE, appids)
+    if sync_cfg:
+        _write_id_list(APPS_FILE, appids)
+
+
+def is_priority_stage1():
+    res = subprocess.run(["pgrep", "-f", "run-priority.sh"], capture_output=True, text=True)
+    return res.returncode == 0 and len(_read_id_list(APPS_FILE)) == 1 and len(load_queue_apps()) > 1
+
+
+def load_cache_index():
+    if os.path.exists(INDEX_FILE):
+        try:
+            with open(INDEX_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+                if isinstance(d, dict):
+                    return {
+                        "completed_appids": [int(x) for x in d.get("completed_appids", [])],
+                        "depots_done": [int(x) for x in d.get("depots_done", [])],
+                        "depot_bytes": {str(k): int(v) for k, v in d.get("depot_bytes", {}).items()},
+                    }
+        except Exception:
+            pass
+    return {"completed_appids": [], "depots_done": [], "depot_bytes": {}}
+
+
+def save_cache_index(idx):
+    tmp = INDEX_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(idx, f, ensure_ascii=False)
+    os.replace(tmp, INDEX_FILE)
+
+
+def refresh_cache_index():
+    global CACHE_INDEX
+    idx = load_cache_index()
+    completed = set(idx.get("completed_appids", []))
+    depots_done = set(idx.get("depots_done", []))
+
+    if os.path.exists(DEPOTS_FILE):
+        try:
+            with open(DEPOTS_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+                for k in d.keys():
+                    if str(k).isdigit():
+                        depots_done.add(int(k))
+        except Exception:
+            pass
+
+    depot_bytes = {}
+    seen_chunks = set()
+    if os.path.exists(ACCESS_LOG):
+        try:
+            pat = re.compile(r'"GET /depot/(\d+)/chunk/([0-9a-fA-F]+)(?:\?[^"]*)?\s+HTTP/[^"]+"\s+200\s+(\d+)')
+            with open(ACCESS_LOG, "r", encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    m = pat.search(ln)
+                    if m:
+                        dep = m.group(1)
+                        chk = m.group(2)
+                        sz = int(m.group(3))
+                        key = (dep, chk)
+                        if key not in seen_chunks:
+                            seen_chunks.add(key)
+                            depot_bytes[dep] = depot_bytes.get(dep, 0) + sz
+        except Exception:
+            pass
+
+    log_info = parse_log()
+    if log_info["completed"]:
+        names_cache = load_names()
+        for aid in load_queue_apps():
+            nm = names_cache.get(str(aid), "").lower()
+            for comp in log_info["completed"]:
+                if comp.lower() in nm or nm.startswith(comp.lower()[:8]):
+                    completed.add(aid)
+
+    new_idx = {
+        "completed_appids": sorted(completed),
+        "depots_done": sorted(depots_done),
+        "depot_bytes": depot_bytes,
+    }
+    save_cache_index(new_idx)
+    with STATE_LOCK:
+        CACHE_INDEX = new_idx
+
+
+def get_app_cache_info(appid, idx):
+    completed = set(idx.get("completed_appids", []))
+    depots_done = set(idx.get("depots_done", []))
+    depot_bytes = idx.get("depot_bytes", {})
+    total_b = 0
+    done = appid in completed
+    for d in range(appid, appid + 10):
+        if d in depots_done:
+            done = True
+        total_b += int(depot_bytes.get(str(d), 0))
+    return {"cached_complete": done, "cached_mb": round(total_b / (1024 * 1024), 1)}
+
+
+def proxy_get_json(url, timeout=8):
+    pid_res = subprocess.run(
+        ["docker", "inspect", "-f", "{{.State.Pid}}", "lancache-mihomo"],
+        capture_output=True, text=True, timeout=3
+    )
+    pid = pid_res.stdout.strip()
+    if pid and pid != "0":
+        res = subprocess.run(
+            ["nsenter", "-t", pid, "-n", "curl", "-sS", "-m", str(timeout), "-x", "http://127.0.0.1:7890", url],
+            capture_output=True, text=True, timeout=timeout + 2
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return json.loads(res.stdout)
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def resolve_app_name(appid, names_cache):
+    key = str(appid)
+    if key in names_cache and names_cache[key]:
+        return names_cache[key]
+    try:
+        data = proxy_get_json(f"https://store.steampowered.com/api/appdetails?appids={appid}&l=schinese", timeout=6)
+        entry = data.get(key, {})
+        if entry.get("success") and "data" in entry:
+            name = entry["data"].get("name", f"App {appid}")
+            names_cache[key] = name
+            save_names(names_cache)
+            return name
+    except Exception:
+        pass
+    return f"App {appid}"
+
+
+def get_worker_rx_bytes():
+    res = subprocess.run(
+        ["docker", "exec", "steamprefill-worker", "cat", "/sys/class/net/eth0/statistics/rx_bytes"],
+        capture_output=True, text=True, timeout=3
+    )
+    if res.returncode == 0:
+        return int(res.stdout.strip())
+    return None
+
+
+def read_disk_write_bytes():
+    total_sectors = 0
+    try:
+        pat = re.compile(r"^(sd[a-z]+|nvme\d+n\d+)$")
+        with open("/proc/diskstats", "r", encoding="utf-8") as f:
+            for ln in f:
+                parts = ln.split()
+                if len(parts) >= 10 and pat.match(parts[2]):
+                    total_sectors += int(parts[9])
+    except Exception:
+        return None
+    return total_sectors * 512
+
+
+def sampler_loop():
+    global CURRENT_SPEED_MB, PEAK_SPEED_MB, CURRENT_DISK_MB, CACHE_BYTES, VOL1_FREE_BYTES, WORKER_RUNNING
+    last_rx = None
+    last_disk = None
+    last_ts = None
+    tick = 0
+    while True:
+        try:
+            ps = subprocess.run(
+                ["docker", "ps", "--filter", "name=^steamprefill-worker$", "--format", "{{.Names}}"],
+                capture_output=True, text=True, timeout=3
+            )
+            running = "steamprefill-worker" in ps.stdout.strip().splitlines()
+            speed_mb = 0.0
+            now = time.monotonic()
+            disk_b = read_disk_write_bytes()
+            disk_mb = 0.0
+            if disk_b is not None and last_disk is not None and last_ts is not None and now > last_ts:
+                dd = disk_b - last_disk
+                if dd >= 0:
+                    disk_mb = round(dd / (now - last_ts) / (1024 * 1024), 2)
+            last_disk = disk_b
+
+            if running:
+                rx = get_worker_rx_bytes()
+                if rx is not None and last_rx is not None and last_ts is not None and now > last_ts:
+                    delta = rx - last_rx
+                    if delta >= 0:
+                        speed_mb = round(delta / (now - last_ts) / (1024 * 1024), 2)
+                last_rx = rx
+            else:
+                last_rx = None
+            last_ts = now
+
+            cur_g = parse_log().get("current_game", "") if running else ""
+            with STATE_LOCK:
+                WORKER_RUNNING = running
+                CURRENT_SPEED_MB = speed_mb
+                CURRENT_DISK_MB = disk_mb
+                if speed_mb > PEAK_SPEED_MB:
+                    PEAK_SPEED_MB = speed_mb
+                SPEED_HISTORY.append(speed_mb)
+                if len(SPEED_HISTORY) > 60:
+                    del SPEED_HISTORY[:-60]
+                HISTORY_POINTS.append({"ts": time.strftime("%H:%M:%S"), "game": cur_g, "net_mb": speed_mb, "disk_mb": disk_mb})
+                if len(HISTORY_POINTS) > 60:
+                    del HISTORY_POINTS[:-60]
+
+            if tick % 7 == 0:
+                try:
+                    du = subprocess.run(["du", "-sb", CACHE_DIR], capture_output=True, text=True, timeout=8)
+                    if du.returncode == 0:
+                        CACHE_BYTES = int(du.stdout.split()[0])
+                except Exception:
+                    pass
+                try:
+                    st = os.statvfs("/vol1")
+                    VOL1_FREE_BYTES = st.f_bavail * st.f_frsize
+                except Exception:
+                    pass
+                refresh_cache_index()
+        except Exception:
+            pass
+        tick += 1
+        time.sleep(2)
+
+
+def parse_log():
+    if not os.path.exists(LOG_FILE):
+        return {"current_game": "", "progress": 0, "completed": [], "lines": []}
+    try:
+        with open(LOG_FILE, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            sz = f.tell()
+            f.seek(max(0, sz - 65536))
+            raw = f.read().decode("utf-8", errors="replace")
+    except Exception:
+        return {"current_game": "", "progress": 0, "completed": [], "lines": []}
+
+    raw = raw.replace("\r", "\n")
+    raw_lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    dedup = []
+    for ln in raw_lines:
+        if dedup and ln.startswith("Downloading..:") and dedup[-1].startswith("Downloading..:"):
+            dedup[-1] = ln
+        elif not dedup or ln != dedup[-1]:
+            dedup.append(ln)
+
+    current_game = ""
+    progress = 0
+    completed = []
+    for ln in dedup:
+        m = re.search(r"Starting\s+(.+)$", ln)
+        if m:
+            cand = m.group(1).strip()
+            if cand.lower().startswith("login"):
+                continue
+            current_game = cand
+            progress = 0
+        m2 = re.search(r"Downloading\.\.:\s*(\d+)%", ln)
+        if m2:
+            progress = int(m2.group(1))
+        if ("Up to date!" in ln or "Prefill complete!" in ln or "Downloading..: 100%" in ln) and current_game:
+            if current_game not in completed:
+                completed.append(current_game)
+
+    return {
+        "current_game": current_game,
+        "progress": progress,
+        "completed": completed,
+        "lines": dedup[-60:],
+    }
+
+
+def read_cron():
+    enabled = os.path.exists(CRON_FILE)
+    rate_mb = 1.0
+    interval_hours = 1
+    if enabled:
+        try:
+            with open(CRON_FILE, "r", encoding="utf-8") as f:
+                txt = f.read()
+            m_rate = re.search(r"PREFILL_RATE=(\d+)mbit", txt)
+            if m_rate:
+                rate_mb = round(int(m_rate.group(1)) / 8.0, 2)
+            elif "PREFILL_RATE=0" in txt:
+                rate_mb = 0.0
+            m_hr = re.search(r"^\d+\s+\*/(\d+)\s+\*", txt, re.M)
+            if m_hr:
+                interval_hours = int(m_hr.group(1))
+        except Exception:
+            pass
+    return {"enabled": enabled, "interval_hours": interval_hours, "rate_mb": rate_mb}
+
+
+def get_worker_rate_mb():
+    try:
+        res = subprocess.run(
+            ["docker", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", "steamprefill-worker"],
+            capture_output=True, text=True, timeout=3
+        )
+        if res.returncode == 0:
+            for ln in res.stdout.splitlines():
+                if ln.startswith("PREFILL_RATE="):
+                    val = ln.split("=", 1)[1].strip()
+                    if val == "0":
+                        return 0.0
+                    m = re.match(r"(\d+)mbit", val)
+                    if m:
+                        return round(int(m.group(1)) / 8.0, 2)
+    except Exception:
+        pass
+    return None
+
+
+def stop_workers():
+    subprocess.run(["pkill", "-f", "run-priority.sh"], capture_output=True, timeout=5)
+    subprocess.run(["docker", "rm", "-f", "steamprefill-worker"], capture_output=True, timeout=10)
+    subprocess.run(
+        ["bash", "-c", "pid=$(docker inspect -f '{{.State.Pid}}' lancache-monolithic 2>/dev/null); [ -n \"$pid\" ] && [ \"$pid\" != \"0\" ] && nsenter -t \"$pid\" -n tc qdisc del dev eth0 ingress 2>/dev/null || true"],
+        capture_output=True, timeout=5
+    )
+    subprocess.run(
+        ["docker", "exec", "lancache-monolithic", "bash", "-c", "rm -f /etc/nginx/conf.d/99_prefill_rate.conf && nginx -s reload"],
+        capture_output=True, timeout=5
+    )
+    if os.path.exists(QUEUE_FILE):
+        shutil.copyfile(QUEUE_FILE, APPS_FILE)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def send_json(self, code, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            return {}
+        return json.loads(self.rfile.read(length).decode("utf-8"))
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if parsed.path == "/api/status":
+            with STATE_LOCK:
+                running = WORKER_RUNNING
+                speed_mb = CURRENT_SPEED_MB
+                peak_mb = PEAK_SPEED_MB
+                disk_mb = CURRENT_DISK_MB
+                history = list(SPEED_HISTORY)
+                hpoints = list(HISTORY_POINTS)
+                cache_b = CACHE_BYTES
+                free_b = VOL1_FREE_BYTES
+            log_info = parse_log()
+            self.send_json(200, {
+                "running": running,
+                "speed_mb": speed_mb,
+                "peak_mb": peak_mb,
+                "disk_mb": disk_mb,
+                "speed_history": history,
+                "history_points": hpoints,
+                "worker_rate_mb": get_worker_rate_mb() if running else None,
+                "cache_bytes": cache_b,
+                "vol1_free_bytes": free_b,
+                "cron": read_cron(),
+                "log": log_info,
+            })
+            return
+
+        if parsed.path == "/api/apps":
+            appids = load_queue_apps()
+            names_cache = load_names()
+            log_info = parse_log()
+            completed_set = set(log_info["completed"])
+            cur_game = log_info["current_game"]
+            with STATE_LOCK:
+                idx = dict(CACHE_INDEX)
+            items = []
+            for aid in appids:
+                name = resolve_app_name(aid, names_cache)
+                cinfo = get_app_cache_info(aid, idx)
+                mb = cinfo["cached_mb"]
+                cached_text = f"{mb/1024:.2f} GB" if mb >= 1024 else (f"{int(mb)} MB" if mb >= 1 else "0 MB")
+                sz_txt = f" ({cached_text})" if mb >= 1 else ""
+                status = "等待中"
+                if cur_game and (cur_game.lower() in name.lower() or name.lower().startswith(cur_game.lower()[:8])):
+                    status = f"下载中 {log_info['progress']}%{sz_txt}" if WORKER_RUNNING else f"已暂停{sz_txt}"
+                elif cinfo["cached_complete"] or any(c.lower() in name.lower() for c in completed_set):
+                    status = "已缓存/最新"
+                elif mb >= 1:
+                    status = "已部分缓存"
+                items.append({
+                    "appid": aid,
+                    "name": name,
+                    "cached_text": cached_text,
+                    "status": status,
+                    "cached_complete": cinfo["cached_complete"],
+                    "cached_mb": mb,
+                })
+            self.send_json(200, {"apps": items})
+            return
+
+        if parsed.path == "/api/search":
+            q = (qs.get("q", [""])[0]).strip()
+            if not q:
+                self.send_json(200, {"results": []})
+                return
+            try:
+                term = urllib.parse.quote(q)
+                data = proxy_get_json(f"https://store.steampowered.com/api/storesearch/?term={term}&l=schinese&cc=CN", timeout=8)
+                results = [{"appid": it["id"], "name": it["name"]} for it in data.get("items", [])[:20]]
+                self.send_json(200, {"results": results})
+            except Exception as e:
+                self.send_json(500, {"error": str(e), "results": []})
+            return
+
+        if parsed.path == "/api/owned":
+            q = (qs.get("q", [""])[0]).strip().lower()
+            games = []
+            if os.path.exists(OWNED_FILE):
+                with open(OWNED_FILE, "r", encoding="utf-8", errors="replace") as f:
+                    for ln in f:
+                        m = re.match(r"^\s*(\d+)\.\s+(.+)$", ln)
+                        if m:
+                            name = m.group(2).strip()
+                            if not q or q in name.lower():
+                                games.append({"index": int(m.group(1)), "name": name})
+            self.send_json(200, {"games": games})
+            return
+
+        self.send_json(404, {"error": "not found"})
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        body = self.read_json()
+
+        if parsed.path == "/api/apps/add":
+            try:
+                appid = int(body.get("appid"))
+            except Exception:
+                self.send_json(400, {"error": "invalid appid"})
+                return
+            appids = load_queue_apps()
+            if appid in appids:
+                self.send_json(200, {"ok": False, "already_in_queue": True, "message": "该游戏已在下载队列中，无需重复添加", "apps": appids})
+                return
+            appids.append(appid)
+            save_queue_apps(appids, sync_cfg=(not is_priority_stage1()))
+            names = load_names()
+            if body.get("name"):
+                names[str(appid)] = str(body["name"])
+                save_names(names)
+            else:
+                resolve_app_name(appid, names)
+            self.send_json(200, {"ok": True, "apps": appids})
+            return
+
+        if parsed.path == "/api/apps/remove":
+            try:
+                appid = int(body.get("appid"))
+            except Exception:
+                self.send_json(400, {"error": "invalid appid"})
+                return
+            appids = [x for x in load_queue_apps() if x != appid]
+            save_queue_apps(appids, sync_cfg=(not is_priority_stage1()))
+            self.send_json(200, {"ok": True, "apps": appids})
+            return
+
+        if parsed.path == "/api/control":
+            action = body.get("action")
+            if action == "stop":
+                stop_workers()
+                self.send_json(200, {"ok": True})
+                return
+
+            if action == "start":
+                rate_mb = float(body.get("rate_mb", 2))
+                rate_str = "0" if rate_mb <= 0 else f"{max(1, int(round(rate_mb * 8)))}mbit"
+                stop_workers()
+                time.sleep(0.5)
+                cmd = (
+                    f"PREFILL_RATE={rate_str} /usr/bin/flock -n {LOCK_FILE} "
+                    f"{RUN_SCRIPT} prefill --no-ansi > {LOG_FILE} 2>&1"
+                )
+                subprocess.Popen(
+                    ["bash", "-c", cmd],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    start_new_session=True
+                )
+                self.send_json(200, {"ok": True, "rate": rate_str})
+                return
+
+            if action == "prioritize":
+                try:
+                    appid = int(body.get("appid"))
+                except Exception:
+                    self.send_json(400, {"error": "invalid appid"})
+                    return
+                force = bool(body.get("force", False))
+                with STATE_LOCK:
+                    cinfo = get_app_cache_info(appid, CACHE_INDEX)
+                if cinfo["cached_complete"] and not force:
+                    self.send_json(200, {
+                        "ok": False,
+                        "already_cached": True,
+                        "message": "该游戏已命中缓存库索引且为最新版本，无需重复下载。"
+                    })
+                    return
+
+                rate_mb = float(body.get("rate_mb", 2))
+                rate_str = "0" if rate_mb <= 0 else f"{max(1, int(round(rate_mb * 8)))}mbit"
+                appids = [x for x in load_queue_apps() if x != appid]
+                appids.insert(0, appid)
+                save_queue_apps(appids, sync_cfg=False)
+                stop_workers()
+                time.sleep(0.5)
+                cmd = f"/usr/bin/flock -n {LOCK_FILE} {PRIORITY_SCRIPT} {appid} {rate_str}"
+                subprocess.Popen(
+                    ["bash", "-c", cmd],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    start_new_session=True
+                )
+                self.send_json(200, {"ok": True, "appid": appid, "rate": rate_str})
+                return
+
+            if action == "set_cron":
+                enabled = bool(body.get("enabled", True))
+                interval_h = max(1, min(24, int(body.get("interval_hours", 1))))
+                rate_mb = float(body.get("rate_mb", 1))
+                rate_str = "0" if rate_mb <= 0 else f"{max(1, int(round(rate_mb * 8)))}mbit"
+                if not enabled:
+                    if os.path.exists(CRON_FILE):
+                        os.remove(CRON_FILE)
+                else:
+                    hr_expr = "*" if interval_h == 1 else f"*/{interval_h}"
+                    line = (
+                        f"0 {hr_expr} * * * root PREFILL_RATE={rate_str} "
+                        f"/usr/bin/flock -n {LOCK_FILE} {RUN_SCRIPT} prefill --no-ansi >> {LOG_FILE} 2>&1\n"
+                    )
+                    with open(CRON_FILE, "w", encoding="utf-8") as f:
+                        f.write(line)
+                    os.chmod(CRON_FILE, 0o644)
+                self.send_json(200, {"ok": True, "cron": read_cron()})
+                return
+
+        self.send_json(404, {"error": "not found"})
+
+
+if __name__ == "__main__":
+    load_queue_apps()
+    refresh_cache_index()
+    t = threading.Thread(target=sampler_loop, daemon=True)
+    t.start()
+    server = ThreadingHTTPServer(("0.0.0.0", 18483), Handler)
+    server.serve_forever()

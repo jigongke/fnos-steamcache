@@ -1,0 +1,17 @@
+build/
+dist/
+__pycache__/
+*.pyc
+*.pyo
+*.spec
+*.log
+*.fpk
+*.exe
+account.config
+cache_index.json
+app_names.json
+selectedAppsToPrefill.json
+queue_apps.json
+successfullyDownloadedDepots.json
+config.yaml
+游戏列表.txt
