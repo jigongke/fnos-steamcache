@@ -415,8 +415,10 @@ def get_worker_rate_mb():
 
 
 def stop_workers():
-    subprocess.run(["pkill", "-f", "run-priority.sh"], capture_output=True, timeout=5)
+    subprocess.run(["pkill", "-9", "-f", "run-priority.sh"], capture_output=True, timeout=5)
+    subprocess.run(["pkill", "-9", "-f", "run-prefill.sh"], capture_output=True, timeout=5)
     subprocess.run(["docker", "rm", "-f", "steamprefill-worker"], capture_output=True, timeout=10)
+    time.sleep(0.5)
     subprocess.run(
         ["bash", "-c", "pid=$(docker inspect -f '{{.State.Pid}}' lancache-monolithic 2>/dev/null); [ -n \"$pid\" ] && [ \"$pid\" != \"0\" ] && nsenter -t \"$pid\" -n tc qdisc del dev eth0 ingress 2>/dev/null || true"],
         capture_output=True, timeout=5
