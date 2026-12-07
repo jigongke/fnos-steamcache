@@ -43,6 +43,7 @@ HISTORY_POINTS = [{"ts": "--:--:--", "game": "", "net_mb": 0.0, "disk_mb": 0.0} 
 CACHE_BYTES = 0
 VOL1_FREE_BYTES = 0
 WORKER_RUNNING = False
+ACTIVE_RATE_MB = None
 CACHE_INDEX = {"completed_appids": [], "depots_done": [], "depot_bytes": {}}
 
 
@@ -389,7 +390,21 @@ def read_cron():
     return {"enabled": enabled, "interval_hours": interval_hours, "rate_mb": rate_mb}
 
 
+def apply_nginx_rate(rate_mb):
+    if rate_mb <= 0:
+        subprocess.run(
+            ["docker", "exec", "lancache-monolithic", "bash", "-c", "rm -f /etc/nginx/conf.d/99_prefill_rate.conf && nginx -s reload"],
+            capture_output=True, timeout=5
+        )
+        return
+    per_conn_kb = max(32, int(round(rate_mb * 1024 / 8)))
+    cmd = f"echo 'proxy_limit_rate {per_conn_kb}k;' > /etc/nginx/conf.d/99_prefill_rate.conf && nginx -t >/dev/null 2>&1 && nginx -s reload"
+    subprocess.run(["docker", "exec", "lancache-monolithic", "bash", "-c", cmd], capture_output=True, timeout=5)
+
+
 def get_worker_rate_mb():
+    if ACTIVE_RATE_MB is not None:
+        return ACTIVE_RATE_MB
     try:
         res = subprocess.run(
             ["docker", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", "steamprefill-worker"],
@@ -410,6 +425,8 @@ def get_worker_rate_mb():
 
 
 def stop_workers():
+    global ACTIVE_RATE_MB
+    ACTIVE_RATE_MB = None
     subprocess.run(["pkill", "-9", "-f", "run-priority.sh"], capture_output=True, timeout=5)
     subprocess.run(["pkill", "-9", "-f", "run-prefill.sh"], capture_output=True, timeout=5)
     subprocess.run(["docker", "rm", "-f", "steamprefill-worker"], capture_output=True, timeout=10)
@@ -581,10 +598,21 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if action == "start":
+                global ACTIVE_RATE_MB
                 rate_mb = float(body.get("rate_mb", 2))
                 rate_str = "0" if rate_mb <= 0 else f"{max(1, int(round(rate_mb * 8)))}mbit"
+                ps = subprocess.run(
+                    ["docker", "ps", "--filter", "name=^steamprefill-worker$", "--format", "{{.Names}}"],
+                    capture_output=True, text=True, timeout=3
+                )
+                if "steamprefill-worker" in ps.stdout.strip().splitlines():
+                    apply_nginx_rate(rate_mb)
+                    ACTIVE_RATE_MB = rate_mb
+                    self.send_json(200, {"ok": True, "hot_reloaded": True, "rate": rate_str})
+                    return
                 stop_workers()
                 time.sleep(0.5)
+                ACTIVE_RATE_MB = rate_mb
                 cmd = (
                     f"PREFILL_RATE={rate_str} /usr/bin/flock -n {LOCK_FILE} "
                     f"{RUN_SCRIPT} prefill --no-ansi > {LOG_FILE} 2>&1"
@@ -594,7 +622,7 @@ class Handler(BaseHTTPRequestHandler):
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     start_new_session=True
                 )
-                self.send_json(200, {"ok": True, "rate": rate_str})
+                self.send_json(200, {"ok": True, "hot_reloaded": False, "rate": rate_str})
                 return
 
             if action == "prioritize":
