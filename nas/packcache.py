@@ -40,7 +40,9 @@ class PackStore:
             try:
                 fd = os.open(pack_path, os.O_RDONLY)
                 try:
-                    os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_SEQUENTIAL)
+                    # Steam requests chunks in manifest order, not pack order: disable
+                    # kernel heuristic readahead (3-6 MB amplification on this NAS).
+                    os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
                 except Exception:
                     pass
                 pack_size = os.fstat(fd).st_size
@@ -180,6 +182,11 @@ def handle_client(conn, store):
                         ).encode("ascii")
                         send_all(conn, hdr)
                         if method == "GET":
+                            try:
+                                # one exact 1 MB async read instead of heuristic readahead
+                                os.posix_fadvise(file_fd, off, length, os.POSIX_FADV_WILLNEED)
+                            except Exception:
+                                pass
                             sendfile_all(conn_fd, file_fd, off, length)
                         if not keep_alive:
                             return

@@ -5,6 +5,7 @@ Requires=docker.service
 
 [Service]
 Type=simple
+ExecStartPre=-/bin/bash -c 'for d in md1 $(basename $(readlink -f /dev/mapper/trim_10f642c8_828b_47cd_8223_bc91a001158d-0)) $(basename $(readlink -f /dev/mapper/trim_10f642c8_828b_47cd_8223_bc91a001158d-0_corig)); do echo 512 > /sys/block/$d/queue/read_ahead_kb; done'
 ExecStart=/bin/bash -c 'pid=$(docker inspect -f "{{.State.Pid}}" lancache-monolithic); [ -n "$pid" ] && [ "$pid" != "0" ] || exit 1; exec nsenter -t "$pid" -n /usr/bin/python3 /vol1/1000/游戏缓存/steamprefill/packcache.py 127.0.0.1 18080'
 Restart=always
 RestartSec=3
