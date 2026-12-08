@@ -87,8 +87,8 @@ run_verify_worker() {
     --ip 192.168.31.237 \
     --dns 192.168.31.234 \
     -e DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
-    -e HTTP_PROXY=http://192.168.31.236:7890 \
-    -e HTTPS_PROXY=http://192.168.31.236:7890 \
+    -e HTTP_PROXY=http://192.168.31.233:17890 \
+    -e HTTPS_PROXY=http://192.168.31.233:17890 \
     -e NO_PROXY=192.168.31.233,192.168.31.234,192.168.31.236,127.0.0.1,localhost,.steamcontent.com,.lancache.net,.pphimalayanrt.com,.eccdnx.com,.8686c.com \
     -v /vol1/1000/游戏缓存/steamprefill:/steamprefill \
     -v "$WORK_CFG:/steamprefill/SteamPrefill-3.7.2-linux-x64/Config" \

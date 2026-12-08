@@ -315,18 +315,12 @@ def get_app_cache_info(appid, idx):
 
 
 def proxy_get_json(url, timeout=8):
-    pid_res = subprocess.run(
-        ["docker", "inspect", "-f", "{{.State.Pid}}", "lancache-mihomo"],
-        capture_output=True, text=True, timeout=3
+    res = subprocess.run(
+        ["docker", "exec", "lancache-monolithic", "curl", "-sS", "-m", str(timeout), url],
+        capture_output=True, text=True, timeout=timeout + 2
     )
-    pid = pid_res.stdout.strip()
-    if pid and pid != "0":
-        res = subprocess.run(
-            ["nsenter", "-t", pid, "-n", "curl", "-sS", "-m", str(timeout), "-x", "http://127.0.0.1:7890", url],
-            capture_output=True, text=True, timeout=timeout + 2
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            return json.loads(res.stdout)
+    if res.returncode == 0 and res.stdout.strip():
+        return json.loads(res.stdout)
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
