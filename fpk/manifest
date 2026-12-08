@@ -1,8 +1,8 @@
 appname               = steamcache
-version               = 1.0.3
+version               = 1.0.4
 display_name          = Steam 缓存库
 desc                  = 飞牛 NAS 专用 Steam 游戏缓存库控制台：实时监控网络速率、峰值与磁盘写入速率（含 Steam 风格双图层详情图），支持中英文商店搜索、我的游戏库一键匹配、优先下载队列、缓存索引防重复下载及定时增量轮询。
-changelog             = 1.0.3：商店搜索与预载登录出口改走 .233 路由加速通道，不再依赖 mihomo 代理容器。
+changelog             = 1.0.4：修正高并发下 proxy_limit_rate 单连接换算系数（/ 8 改为 / 32），使 1/2/5/10 MB/s 限速更精准。
 platform              = x86
 source                = thirdparty
 maintainer            = jigongke
