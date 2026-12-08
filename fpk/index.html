@@ -121,6 +121,7 @@
         <option value="1" selected>1 小时</option>
         <option value="2">2 小时</option>
         <option value="4">4 小时</option>
+        <option value="6">6 小时</option>
         <option value="12">12 小时</option>
         <option value="24">24 小时</option>
       </select>
@@ -140,6 +141,7 @@
       <div class="phead">
         <h3>缓存下载队列 (已选游戏 · 可拖动分隔条)</h3>
         <div style="display:flex;gap:6px;">
+          <button id="verifyBtn" onclick="openVerifyModal()">🔍 独立校验/补包</button>
           <button onclick="prioritizeSel()">⬆ 优先下载</button>
           <button class="btn-red" onclick="removeSel()">移除选中</button>
         </div>
@@ -230,9 +232,44 @@ function showModal(title, msg, onOk) {
 }
 function closeModal() { document.getElementById('modalBg').style.display = 'none'; }
 
+let cachedApps = [];
+function openVerifyModal() {
+  const sel = document.getElementById('vAppSel');
+  const prev = document.getElementById('vAppIn').value.trim() || String(selAppId || '');
+  sel.innerHTML = '<option value="">-- 从队列选择游戏 --</option>';
+  for (const it of cachedApps) {
+    const opt = document.createElement('option');
+    opt.value = String(it.appid);
+    opt.textContent = `${it.appid} - ${it.name}`;
+    sel.appendChild(opt);
+  }
+  if (prev) {
+    sel.value = prev;
+    document.getElementById('vAppIn').value = prev;
+  }
+  document.getElementById('verifyModalBg').style.display = 'flex';
+}
+function closeVerifyModal() {
+  document.getElementById('verifyModalBg').style.display = 'none';
+}
+async function startVerify() {
+  const appid = (document.getElementById('vAppIn').value || document.getElementById('vAppSel').value || '').trim();
+  if (!/^\d+$/.test(appid)) { showModal('提示', '请先选择游戏或输入有效的数字 AppID'); return; }
+  const mode = document.getElementById('vMode').value;
+  const lang = document.getElementById('vLang').value;
+  const res = await req('/api/verify/start', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({appid:Number(appid), mode, lang})});
+  if (res.ok === false) { showModal('提示', res.error || '启动失败'); return; }
+  poll();
+}
+async function stopVerify() {
+  await req('/api/verify/stop', {method:'POST', body:'{}'});
+  poll();
+}
+
 async function poll() {
   try {
-    const [st, ap] = await Promise.all([req('/api/status'), req('/api/apps')]);
+    const [st, ap, vf] = await Promise.all([req('/api/status'), req('/api/apps'), req('/api/verify/status')]);
+    cachedApps = ap.apps || [];
     document.getElementById('conn').textContent = '● 已连接 NAS';
     document.getElementById('conn').style.color = '#a4d007';
     document.getElementById('storage').textContent = `缓存已用: ${fmtBytes(st.cache_bytes)} | /vol1 剩余: ${fmtBytes(st.vol1_free_bytes)}`;
@@ -276,6 +313,27 @@ async function poll() {
     const atBottom = logsEl.scrollTop + logsEl.clientHeight >= logsEl.scrollHeight - 20;
     logsEl.textContent = (st.log.lines || []).join('\n');
     if (atBottom) logsEl.scrollTop = logsEl.scrollHeight;
+
+    const vBtn = document.getElementById('verifyBtn');
+    const vBadge = document.getElementById('vBadge');
+    if (vf.running) {
+      vBtn.textContent = `🔍 校验中 ${vf.progress || 0}%`;
+      vBtn.className = 'btn-green';
+      vBadge.textContent = `并发校验中 (${vf.appid || ''})`;
+      vBadge.className = 'badge run';
+    } else {
+      vBtn.textContent = '🔍 独立校验/补包';
+      vBtn.className = '';
+      vBadge.textContent = '空闲';
+      vBadge.className = 'badge';
+    }
+    document.getElementById('vCurGame').textContent = vf.current_game || vf.name || (vf.running ? '准备中...' : '等待启动...');
+    document.getElementById('vPctTxt').textContent = `进度: ${vf.progress || 0}%`;
+    document.getElementById('vProgFill').style.width = `${vf.progress || 0}%`;
+    const vLogs = document.getElementById('vLogs');
+    const vAtBottom = vLogs.scrollTop + vLogs.clientHeight >= vLogs.scrollHeight - 20;
+    vLogs.textContent = (vf.lines || []).join('\n');
+    if (vAtBottom) vLogs.scrollTop = vLogs.scrollHeight;
   } catch (e) {
     document.getElementById('conn').textContent = '● 未连接';
     document.getElementById('conn').style.color = '#e05d5d';
@@ -433,5 +491,43 @@ loadOwned();
 poll();
 setInterval(poll, 2000);
 </script>
+  <div id="verifyModalBg" class="modal-bg" style="z-index:110;">
+    <div class="modal" style="width:640px;max-width:94vw;display:flex;flex-direction:column;gap:10px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <h3 style="font-size:15px;color:#fff;">独立并发校验 / 更新 / 语言包补全</h3>
+        <span id="vBadge" class="badge">空闲</span>
+      </div>
+      <div style="font-size:12px;color:var(--muted);line-height:1.4;">
+        使用独立容器（.237）并发运行，<b>不会中断主下载队列</b>。默认增量模式仅拉取新更新或缺失的简体中文语言包，已缓存主体 1 秒跳过。
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <select id="vAppSel" style="flex:1;min-width:200px;" onchange="if(this.value)document.getElementById('vAppIn').value=this.value;"></select>
+        <input id="vAppIn" type="text" placeholder="或手动输入 AppID" style="width:130px;" />
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <select id="vMode" style="flex:1;min-width:210px;">
+          <option value="incremental" selected>增量检查更新 / 补齐语言包（推荐）</option>
+          <option value="force">强制完整校验（全量重扫）</option>
+        </select>
+        <select id="vLang" style="width:170px;">
+          <option value="schinese" selected>简体中文 (schinese)</option>
+          <option value="english">英文 (english)</option>
+        </select>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;">
+        <span id="vCurGame" style="color:var(--blue);font-weight:700;">等待启动...</span>
+        <span id="vPctTxt" style="color:var(--muted);">进度: 0%</span>
+      </div>
+      <div class="prog-bg" style="margin:0;"><div id="vProgFill" class="prog-fill"></div></div>
+      <pre id="vLogs" class="logs" style="height:210px;max-height:38vh;margin:0;"></pre>
+      <div class="modal-btns" style="justify-content:space-between;">
+        <div style="display:flex;gap:8px;">
+          <button class="btn-green" onclick="startVerify()">▶ 开始独立校验</button>
+          <button class="btn-red" onclick="stopVerify()">■ 停止校验</button>
+        </div>
+        <button onclick="closeVerifyModal()">关闭窗口（后台继续运行）</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

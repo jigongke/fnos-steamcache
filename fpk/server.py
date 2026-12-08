@@ -28,6 +28,10 @@ INDEX_FILE = os.path.join(BASE_DIR, "cache_index.json")
 OWNED_FILE = os.path.join(BASE_DIR, "游戏列表.txt")
 RUN_SCRIPT = os.path.join(BASE_DIR, "run-prefill.sh")
 PRIORITY_SCRIPT = os.path.join(BASE_DIR, "run-priority.sh")
+VERIFY_SCRIPT = os.path.join(BASE_DIR, "run-verify.sh")
+VERIFY_LOG = os.path.join(BASE_DIR, "verify.log")
+VERIFY_LOCK = "/var/lock/steamprefill-verify.lock"
+VERIFY_STATE_FILE = os.path.join(BASE_DIR, "verify_state.json")
 CRON_FILE = "/etc/cron.d/steamprefill"
 LOCK_FILE = "/var/lock/steamprefill.lock"
 
@@ -438,11 +442,11 @@ def sampler_loop():
         time.sleep(2)
 
 
-def parse_log():
-    if not os.path.exists(LOG_FILE):
+def parse_log_file(log_path):
+    if not os.path.exists(log_path):
         return {"current_game": "", "progress": 0, "completed": [], "lines": []}
     try:
-        with open(LOG_FILE, "rb") as f:
+        with open(log_path, "rb") as f:
             f.seek(0, os.SEEK_END)
             sz = f.tell()
             f.seek(max(0, sz - 65536))
@@ -483,6 +487,45 @@ def parse_log():
         "completed": completed,
         "lines": dedup[-60:],
     }
+
+
+def parse_log():
+    return parse_log_file(LOG_FILE)
+
+
+def is_verify_running():
+    try:
+        ps = subprocess.run(
+            ["docker", "ps", "--filter", "name=^steamprefill-verify$", "--format", "{{.Names}}"],
+            capture_output=True, text=True, timeout=3
+        )
+        return "steamprefill-verify" in ps.stdout.strip().splitlines()
+    except Exception:
+        return False
+
+
+def stop_verify_worker():
+    subprocess.run(["pkill", "-f", "run-verify.sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["docker", "rm", "-f", "steamprefill-verify"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def read_verify_state():
+    if os.path.exists(VERIFY_STATE_FILE):
+        try:
+            with open(VERIFY_STATE_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+                if isinstance(d, dict):
+                    return d
+        except Exception:
+            pass
+    return {"appid": 0, "name": "", "mode": "incremental", "lang": "schinese"}
+
+
+def write_verify_state(data):
+    tmp = f"{VERIFY_STATE_FILE}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, VERIFY_STATE_FILE)
 
 
 def read_cron():
@@ -698,11 +741,57 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"games": games})
             return
 
+        if p == "/api/verify/status":
+            st = read_verify_state()
+            v_log = parse_log_file(VERIFY_LOG)
+            self.send_json(200, {
+                "running": is_verify_running(),
+                "appid": st.get("appid", 0),
+                "name": st.get("name", ""),
+                "mode": st.get("mode", "incremental"),
+                "lang": st.get("lang", "schinese"),
+                "progress": v_log["progress"],
+                "current_game": v_log["current_game"],
+                "lines": v_log["lines"],
+            })
+            return
+
         self.send_json(404, {"error": "not found"})
 
     def do_POST(self):
         p, _ = self._clean_path()
         body = self.read_json()
+
+        if p == "/api/verify/start":
+            try:
+                appid = int(body.get("appid"))
+            except Exception:
+                self.send_json(400, {"error": "invalid appid"})
+                return
+            mode = str(body.get("mode") or "incremental").strip()
+            if mode not in ("incremental", "force"):
+                mode = "incremental"
+            lang = str(body.get("lang") or "schinese").strip()
+            if lang not in ("schinese", "english"):
+                lang = "schinese"
+            if is_verify_running():
+                self.send_json(409, {"ok": False, "error": "已有独立校验任务正在运行中，请先停止或等待完成"})
+                return
+            names = load_names()
+            name = resolve_app_name(appid, names)
+            write_verify_state({"appid": appid, "name": name, "mode": mode, "lang": lang})
+            cmd = (
+                f"/usr/bin/flock -n {VERIFY_LOCK} {VERIFY_SCRIPT} {appid} {mode} {lang} "
+                f"> {VERIFY_LOG} 2>&1 &"
+            )
+            subprocess.Popen(["bash", "-c", cmd])
+            self.send_json(200, {"ok": True, "appid": appid, "name": name, "mode": mode, "lang": lang})
+            return
+
+        if p == "/api/verify/stop":
+            stop_verify_worker()
+            self.send_json(200, {"ok": True})
+            return
 
         if p == "/api/apps/add":
             try:
