@@ -74,7 +74,7 @@ PY
 }
 trap merge_depots EXIT
 
-EXTRA_ARGS=(--no-ansi --lang "$LANG_VAL")
+EXTRA_ARGS=(--no-ansi)
 if [ "$MODE" = "force" ]; then
   EXTRA_ARGS+=(--force)
 fi

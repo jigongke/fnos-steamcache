@@ -56,20 +56,13 @@ run_worker() {
 }
 
 if [ "${1:-}" = "prefill" ]; then
-  LANG_ARGS=(--lang schinese)
-  for arg in "$@"; do
-    if [ "$arg" = "--lang" ] || [[ "$arg" == --lang=* ]]; then
-      LANG_ARGS=()
-      break
-    fi
-  done
   CN_CELLS=(47 48 49 50 144 143 141 113 145 146)
   attempt=0
   for cid in "${CN_CELLS[@]}"; do
     attempt=$((attempt + 1))
     start_ts=$(date +%s)
     echo "[CN-CDN] 尝试国内节点 CellID=${cid} (${attempt}/10)..."
-    if run_worker "$@" "${LANG_ARGS[@]}" --cellid "$cid"; then
+    if run_worker "$@" --cellid "$cid"; then
       exit 0
     fi
     elapsed=$(( $(date +%s) - start_ts ))
@@ -80,7 +73,7 @@ if [ "${1:-}" = "prefill" ]; then
     echo "[CN-CDN] CellID=${cid} 未完成或连接异常（耗时 ${elapsed}s），切换下一个节点..."
   done
   echo "[CN-CDN] 10 次国内节点尝试均未完成，回退默认自动分配..."
-  run_worker "$@" "${LANG_ARGS[@]}"
+  run_worker "$@"
 else
   run_worker "$@"
 fi
