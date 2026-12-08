@@ -45,6 +45,11 @@ VOL1_FREE_BYTES = 0
 WORKER_RUNNING = False
 ACTIVE_RATE_MB = None
 CACHE_INDEX = {"completed_appids": [], "depots_done": [], "depot_bytes": {}}
+ACCESS_LOG_INODE = None
+ACCESS_LOG_OFFSET = 0
+SEEN_CHUNKS = set()
+DEPOT_BYTES_MEM = {}
+LAST_DU_TS = 0.0
 
 
 def load_names():
@@ -130,7 +135,7 @@ def save_cache_index(idx):
 
 
 def refresh_cache_index():
-    global CACHE_INDEX
+    global CACHE_INDEX, ACCESS_LOG_INODE, ACCESS_LOG_OFFSET, CACHE_BYTES
     idx = load_cache_index()
     completed = set(idx.get("completed_appids", []))
     depots_done = set(idx.get("depots_done", []))
@@ -145,24 +150,36 @@ def refresh_cache_index():
         except Exception:
             pass
 
-    depot_bytes = {}
-    seen_chunks = set()
     if os.path.exists(ACCESS_LOG):
         try:
-            pat = re.compile(r'"GET /depot/(\d+)/chunk/([0-9a-fA-F]+)(?:\?[^"]*)?\s+HTTP/[^"]+"\s+200\s+(\d+)')
-            with open(ACCESS_LOG, "r", encoding="utf-8", errors="replace") as f:
-                for ln in f:
-                    m = pat.search(ln)
-                    if m:
-                        dep = m.group(1)
-                        chk = m.group(2)
-                        sz = int(m.group(3))
-                        key = (dep, chk)
-                        if key not in seen_chunks:
-                            seen_chunks.add(key)
-                            depot_bytes[dep] = depot_bytes.get(dep, 0) + sz
+            st = os.stat(ACCESS_LOG)
+            if ACCESS_LOG_INODE != st.st_ino or st.st_size < ACCESS_LOG_OFFSET:
+                ACCESS_LOG_INODE = st.st_ino
+                ACCESS_LOG_OFFSET = 0
+                SEEN_CHUNKS.clear()
+                DEPOT_BYTES_MEM.clear()
+            if st.st_size > ACCESS_LOG_OFFSET:
+                pat = re.compile(r'"GET /depot/(\d+)/chunk/([0-9a-fA-F]+)(?:\?[^"]*)?\s+HTTP/[^"]+"\s+200\s+(\d+)')
+                with open(ACCESS_LOG, "r", encoding="utf-8", errors="replace") as f:
+                    f.seek(ACCESS_LOG_OFFSET)
+                    for ln in f:
+                        m = pat.search(ln)
+                        if m:
+                            dep = m.group(1)
+                            chk = m.group(2)
+                            sz = int(m.group(3))
+                            key = (dep, chk)
+                            if key not in SEEN_CHUNKS:
+                                SEEN_CHUNKS.add(key)
+                                DEPOT_BYTES_MEM[dep] = DEPOT_BYTES_MEM.get(dep, 0) + sz
+                    ACCESS_LOG_OFFSET = f.tell()
         except Exception:
             pass
+
+    depot_bytes = dict(DEPOT_BYTES_MEM)
+    est_bytes = sum(depot_bytes.values())
+    if est_bytes > CACHE_BYTES:
+        CACHE_BYTES = est_bytes
 
     log_info = parse_log()
     if log_info["completed"]:
@@ -256,7 +273,7 @@ def read_disk_write_bytes():
 
 
 def sampler_loop():
-    global CURRENT_SPEED_MB, PEAK_SPEED_MB, CURRENT_DISK_MB, CACHE_BYTES, VOL1_FREE_BYTES, WORKER_RUNNING
+    global CURRENT_SPEED_MB, PEAK_SPEED_MB, CURRENT_DISK_MB, CACHE_BYTES, VOL1_FREE_BYTES, WORKER_RUNNING, LAST_DU_TS
     last_rx = None
     last_disk = None
     last_ts = None
@@ -304,12 +321,14 @@ def sampler_loop():
                     del HISTORY_POINTS[:-60]
 
             if tick % 7 == 0:
-                try:
-                    du = subprocess.run(["du", "-sb", CACHE_DIR], capture_output=True, text=True, timeout=8)
-                    if du.returncode == 0:
-                        CACHE_BYTES = int(du.stdout.split()[0])
-                except Exception:
-                    pass
+                if time.monotonic() - LAST_DU_TS >= 600 or LAST_DU_TS == 0.0:
+                    try:
+                        du = subprocess.run(["du", "-sb", CACHE_DIR], capture_output=True, text=True, timeout=20)
+                        if du.returncode == 0:
+                            CACHE_BYTES = int(du.stdout.split()[0])
+                            LAST_DU_TS = time.monotonic()
+                    except Exception:
+                        pass
                 try:
                     st = os.statvfs("/vol1")
                     VOL1_FREE_BYTES = st.f_bavail * st.f_frsize
