@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BASE_DIR = "/vol1/1000/游戏缓存/steamprefill"
 CACHE_DIR = "/vol1/1000/游戏缓存/lancache/cache"
+PACK_DIR = "/vol1/1000/游戏缓存/packcache"
 ACCESS_LOG = "/vol1/1000/游戏缓存/lancache/logs/access.log"
 LOG_FILE = os.path.join(BASE_DIR, "prefill.log")
 APP_LOG_FILE = os.path.join(BASE_DIR, "SteamPrefill-3.7.2-linux-x64/app.log")
@@ -50,7 +51,8 @@ HISTORY_POINTS = [{"ts": "--:--:--", "game": "", "net_mb": 0.0, "disk_mb": 0.0} 
 CACHE_BYTES = 0
 VOL1_FREE_BYTES = 0
 WORKER_RUNNING = False
-ACTIVE_RATE_MB = None
+RATE_TOOL = os.path.join(BASE_DIR, "prefill-rate.sh")
+RATE_STATE = "/run/fnos-steamprefill-rate"
 CACHE_INDEX = {"completed_appids": [], "depots_done": [], "depot_bytes": {}}
 ACCESS_LOG_INODE = None
 ACCESS_LOG_OFFSET = 0
@@ -233,6 +235,7 @@ def save_cache_index(idx):
 def refresh_cache_index():
     global CACHE_INDEX, ACCESS_LOG_INODE, ACCESS_LOG_OFFSET, CACHE_BYTES
     idx = load_cache_index()
+    saved_depot_bytes = dict(idx.get("depot_bytes", {}))
     completed = set(idx.get("completed_appids", []))
     depots_done = set(idx.get("depots_done", []))
 
@@ -272,7 +275,21 @@ def refresh_cache_index():
         except Exception:
             pass
 
-    depot_bytes = dict(DEPOT_BYTES_MEM)
+    depot_bytes = dict(saved_depot_bytes)
+    for dep_k, dep_v in DEPOT_BYTES_MEM.items():
+        if dep_v > depot_bytes.get(dep_k, 0):
+            depot_bytes[dep_k] = dep_v
+    if os.path.isdir(PACK_DIR):
+        try:
+            for fn in os.listdir(PACK_DIR):
+                pm = re.match(r"^depot_(\d+)\.pack$", fn)
+                if pm:
+                    dep_k = pm.group(1)
+                    psz = os.path.getsize(os.path.join(PACK_DIR, fn))
+                    if psz > depot_bytes.get(dep_k, 0):
+                        depot_bytes[dep_k] = psz
+        except Exception:
+            pass
     est_bytes = sum(depot_bytes.values())
     if est_bytes > CACHE_BYTES:
         CACHE_BYTES = est_bytes
@@ -309,15 +326,19 @@ def get_app_cache_info(appid, idx):
     return {"cached_complete": done, "cached_mb": round(total_b / (1024 * 1024), 1)}
 
 
-def proxy_get_json(url, timeout=8):
-    res = subprocess.run(
-        ["docker", "exec", "lancache-monolithic", "curl", "-sS", "-m", str(timeout), url],
-        capture_output=True, text=True, timeout=timeout + 2
-    )
-    if res.returncode == 0 and res.stdout.strip():
-        return json.loads(res.stdout)
+def proxy_get_json(url, timeout=8, *, container_timeout=3):
+    curl_timeout = min(timeout, container_timeout) if container_timeout is not None else timeout
+    try:
+        res = subprocess.run(
+            ["docker", "exec", "lancache-monolithic", "curl", "-fsS", "--connect-timeout", "2", "-m", str(curl_timeout), url],
+            capture_output=True, text=True, timeout=curl_timeout + 1,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return json.loads(res.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=min(5, timeout)) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -538,21 +559,20 @@ def read_cron():
     return {"enabled": enabled, "interval_hours": interval_hours, "rate_mb": rate_mb}
 
 
-def apply_nginx_rate(rate_mb):
-    if rate_mb <= 0:
-        subprocess.run(
-            ["docker", "exec", "lancache-monolithic", "bash", "-c", "rm -f /etc/nginx/conf.d/99_prefill_rate.conf && nginx -s reload"],
-            capture_output=True, timeout=5
-        )
-        return
-    per_conn_kb = max(16, int(round(rate_mb * 1024 / 32)))
-    cmd = f"echo 'proxy_limit_rate {per_conn_kb}k;' > /etc/nginx/conf.d/99_prefill_rate.conf && nginx -t >/dev/null 2>&1 && nginx -s reload"
-    subprocess.run(["docker", "exec", "lancache-monolithic", "bash", "-c", cmd], capture_output=True, timeout=5)
+def apply_prefill_rate(rate):
+    subprocess.run(["bash", RATE_TOOL, rate], capture_output=True, text=True, timeout=15, check=True)
 
 
 def get_worker_rate_mb():
-    if ACTIVE_RATE_MB is not None:
-        return ACTIVE_RATE_MB
+    try:
+        with open(RATE_STATE, encoding="ascii") as state:
+            rate = state.read().strip()
+        if rate == "0":
+            return 0.0
+        if re.fullmatch(r"[1-9][0-9]{0,3}mbit", rate):
+            return round(int(rate[:-4]) / 8.0, 2)
+    except OSError:
+        pass
     try:
         res = subprocess.run(
             ["docker", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", "steamprefill-worker"],
@@ -573,20 +593,11 @@ def get_worker_rate_mb():
 
 
 def stop_workers():
-    global ACTIVE_RATE_MB
-    ACTIVE_RATE_MB = None
     subprocess.run(["pkill", "-9", "-f", "run-priority.sh"], capture_output=True, timeout=5)
     subprocess.run(["pkill", "-9", "-f", "run-prefill.sh"], capture_output=True, timeout=5)
     subprocess.run(["docker", "rm", "-f", "steamprefill-worker"], capture_output=True, timeout=10)
     time.sleep(0.5)
-    subprocess.run(
-        ["bash", "-c", "pid=$(docker inspect -f '{{.State.Pid}}' lancache-monolithic 2>/dev/null); [ -n \"$pid\" ] && [ \"$pid\" != \"0\" ] && nsenter -t \"$pid\" -n tc qdisc del dev eth0 ingress 2>/dev/null || true"],
-        capture_output=True, timeout=5
-    )
-    subprocess.run(
-        ["docker", "exec", "lancache-monolithic", "bash", "-c", "rm -f /etc/nginx/conf.d/99_prefill_rate.conf && nginx -s reload"],
-        capture_output=True, timeout=5
-    )
+    apply_prefill_rate("clear")
     if os.path.exists(QUEUE_FILE):
         shutil.copyfile(QUEUE_FILE, APPS_FILE)
 
@@ -657,6 +668,8 @@ class Handler(BaseHTTPRequestHandler):
                 is_cur = bool(cur_game and (cur_game.lower() in name.lower() or name.lower().startswith(cur_game.lower()[:8])))
                 if cinfo["cached_complete"] and mb > total_mb:
                     total_mb = mb
+                elif cinfo["cached_complete"] and total_mb >= 1 and mb < 1:
+                    mb = total_mb
                 elif is_cur and total_mb < 1 and log_info["progress"] >= 5 and mb >= 10:
                     total_mb = mb / (log_info["progress"] / 100.0)
                 dl_text = fmt_size(mb)
@@ -691,7 +704,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 term = urllib.parse.quote(q)
-                data = proxy_get_json(f"https://store.steampowered.com/api/storesearch/?term={term}&l=schinese&cc=CN", timeout=8)
+                data = proxy_get_json(
+                    f"https://store.steampowered.com/api/storesearch/?term={term}&l=schinese&cc=CN",
+                    timeout=4,
+                    container_timeout=3,
+                )
                 results = [{"appid": it["id"], "name": it["name"]} for it in data.get("items", [])[:20]]
                 self.send_json(200, {"results": results})
             except Exception as e:
@@ -804,7 +821,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if action == "start":
-                global ACTIVE_RATE_MB
                 rate_mb = float(body.get("rate_mb", 2))
                 rate_str = "0" if rate_mb <= 0 else f"{max(1, int(round(rate_mb * 8)))}mbit"
                 ps = subprocess.run(
@@ -812,13 +828,15 @@ class Handler(BaseHTTPRequestHandler):
                     capture_output=True, text=True, timeout=3
                 )
                 if "steamprefill-worker" in ps.stdout.strip().splitlines():
-                    apply_nginx_rate(rate_mb)
-                    ACTIVE_RATE_MB = rate_mb
+                    try:
+                        apply_prefill_rate(rate_str)
+                    except (OSError, subprocess.SubprocessError):
+                        self.send_json(500, {"error": "Failed to apply the upstream bandwidth limit"})
+                        return
                     self.send_json(200, {"ok": True, "hot_reloaded": True, "rate": rate_str})
                     return
                 stop_workers()
                 time.sleep(0.5)
-                ACTIVE_RATE_MB = rate_mb
                 cmd = (
                     f"PREFILL_RATE={rate_str} /usr/bin/flock -n {LOCK_FILE} "
                     f"{RUN_SCRIPT} prefill --no-ansi > {LOG_FILE} 2>&1"
