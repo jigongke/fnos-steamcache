@@ -1,0 +1,13 @@
+[Unit]
+Description=Steam PackCache Zero-Copy Sequential Chunk Server
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash -c 'pid=$(docker inspect -f "{{.State.Pid}}" lancache-monolithic); [ -n "$pid" ] && [ "$pid" != "0" ] || exit 1; exec nsenter -t "$pid" -n /usr/bin/python3 /vol1/1000/游戏缓存/steamprefill/packcache.py 127.0.0.1 18080'
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
