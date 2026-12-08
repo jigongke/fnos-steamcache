@@ -89,7 +89,7 @@ run_verify_worker() {
     -e DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
     -e HTTP_PROXY=http://192.168.31.233:17890 \
     -e HTTPS_PROXY=http://192.168.31.233:17890 \
-    -e NO_PROXY=192.168.31.233,192.168.31.234,192.168.31.236,127.0.0.1,localhost,lancache.steamcontent.com,.lancache.net,.pphimalayanrt.com,.eccdnx.com,.8686c.com \
+    -e NO_PROXY=192.168.31.233,192.168.31.234,192.168.31.236,127.0.0.1,localhost,lancache.steamcontent.com,.lancache.net \
     -v /vol1/1000/游戏缓存/steamprefill:/steamprefill \
     -v "$WORK_CFG:/steamprefill/SteamPrefill-3.7.2-linux-x64/Config" \
     -v "$WORK_APPLOG:/steamprefill/SteamPrefill-3.7.2-linux-x64/app.log" \
@@ -98,13 +98,28 @@ run_verify_worker() {
     ./SteamPrefill prefill "$@"
 }
 
-CN_CELLS=(47 48 49 50 144 143 141 113 145 146)
-attempt=0
 ATTEMPT_LOG="$WORK_DIR/last_attempt.log"
-for cid in "${CN_CELLS[@]}"; do
+
+# 先用自动匹配（与 .233 加速出口 IP 一致，避免国内 CDN 403），失败再尝试香港/东京/新加坡节点
+echo "[VERIFY] 使用自动匹配节点 AppID=${APPID} mode=${MODE}..."
+start_ts=$(date +%s)
+rc=0
+run_verify_worker "${EXTRA_ARGS[@]}" 2>&1 | tee "$ATTEMPT_LOG" || rc=${PIPESTATUS[0]}
+if [ "$rc" -eq 0 ] && ! grep -qE "Unable to download manifests!|Skipping app\.\.\." "$ATTEMPT_LOG"; then
+  exit 0
+fi
+elapsed=$(( $(date +%s) - start_ts ))
+if [ "$elapsed" -ge 120 ]; then
+  echo "[VERIFY] 已运行 ${elapsed}s，停止继续换节点重试（避免大游戏重复从 0% 重扫）"
+  exit 1
+fi
+
+ALT_CELLS=(151 34 153 47 48)
+attempt=0
+for cid in "${ALT_CELLS[@]}"; do
   attempt=$((attempt + 1))
   start_ts=$(date +%s)
-  echo "[VERIFY] 尝试国内节点 CellID=${cid} (${attempt}/10) AppID=${APPID} mode=${MODE} lang=${LANG_VAL}..."
+  echo "[VERIFY] 切换备用节点 CellID=${cid} (${attempt}/5) AppID=${APPID} mode=${MODE}..."
   rc=0
   run_verify_worker "${EXTRA_ARGS[@]}" --cellid "$cid" 2>&1 | tee "$ATTEMPT_LOG" || rc=${PIPESTATUS[0]}
   if [ "$rc" -eq 0 ] && ! grep -qE "Unable to download manifests!|Skipping app\.\.\." "$ATTEMPT_LOG"; then
@@ -117,6 +132,4 @@ for cid in "${CN_CELLS[@]}"; do
   fi
   echo "[VERIFY] CellID=${cid} 未完成或拉取清单失败（耗时 ${elapsed}s），切换下一个节点..."
 done
-
-echo "[VERIFY] 10 次国内节点尝试均未完成，回退默认自动分配..."
-run_verify_worker "${EXTRA_ARGS[@]}"
+exit 1

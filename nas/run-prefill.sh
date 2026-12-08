@@ -22,7 +22,7 @@ run_worker() {
     -e DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
     -e HTTP_PROXY=http://192.168.31.233:17890 \
     -e HTTPS_PROXY=http://192.168.31.233:17890 \
-    -e NO_PROXY=192.168.31.233,192.168.31.234,192.168.31.236,127.0.0.1,localhost,lancache.steamcontent.com,.lancache.net,.pphimalayanrt.com,.eccdnx.com,.8686c.com \
+    -e NO_PROXY=192.168.31.233,192.168.31.234,192.168.31.236,127.0.0.1,localhost,lancache.steamcontent.com,.lancache.net \
     -e PREFILL_RATE="$RATE" \
     -v /vol1/1000/游戏缓存/steamprefill:/steamprefill \
     -w /steamprefill/SteamPrefill-3.7.2-linux-x64 \
