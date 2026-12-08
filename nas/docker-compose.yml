@@ -27,16 +27,9 @@ services:
     container_name: lancache-dns
     restart: unless-stopped
     environment:
-      - LANCACHE_IP=192.168.31.233
+      - USE_GENERIC_CACHE=false
+      - STEAMCACHE_IP=192.168.31.233
       - UPSTREAM_DNS=223.5.5.5;119.29.29.29
-      - USE_GENERIC_CACHE=true
-      - ENABLE_STEAM=yes
-      - ENABLE_EPIC=no
-      - ENABLE_BLIZZARD=no
-      - ENABLE_ORIGIN=no
-      - ENABLE_UPLAY=no
-      - ENABLE_WINDOWS=no
-      - ENABLE_RIOT=no
       - TZ=Asia/Shanghai
     networks:
       lancache_net:
@@ -47,7 +40,6 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # 可选：用于国内网络环境下 SteamPrefill 登录与商店 API 搜索（将 /path/to/proxy 替换为你的 mihomo 目录）
   mihomo:
     image: steamprefill-runtime:local
     container_name: lancache-mihomo
@@ -69,11 +61,11 @@ networks:
     name: lancache_macvlan
     driver: macvlan
     driver_opts:
-      parent: enp2s0-ovs   # 飞牛默认网桥接口名，请根据 ip -br addr 实际网卡名调整
+      parent: enp2s0-ovs
     ipam:
       config:
         - subnet: 192.168.31.0/24
           gateway: 192.168.31.1
           ip_range: 192.168.31.232/29
           aux_addresses:
-            nas_host: 192.168.31.232   # 保留宿主机 IP 防止容器抢占引发 ARP 冲突
+            nas_host: 192.168.31.232
