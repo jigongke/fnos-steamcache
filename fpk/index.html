@@ -146,7 +146,7 @@
       </div>
       <div class="tbl-wrap">
         <table>
-          <thead><tr><th style="width:86px">AppID</th><th>游戏名称</th><th style="width:92px;text-align:right">已下载</th><th style="width:140px;text-align:center">状态</th></tr></thead>
+          <thead><tr><th style="width:86px">AppID</th><th>游戏名称</th><th style="width:142px;text-align:right">总大小 / 已下载</th><th style="width:140px;text-align:center">状态</th></tr></thead>
           <tbody id="qBody"></tbody>
         </table>
       </div>
@@ -268,7 +268,7 @@ async function poll() {
       const tr = document.createElement('tr');
       if (String(item.appid) === String(selAppId)) tr.className = 'sel';
       tr.onclick = () => { selAppId = item.appid; poll(); };
-      tr.innerHTML = `<td>${item.appid}</td><td>${item.name}</td><td style="text-align:right">${item.cached_text || '0 MB'}</td><td style="text-align:center">${item.status}</td>`;
+      tr.innerHTML = `<td>${item.appid}</td><td>${item.name}</td><td style="text-align:right;white-space:nowrap">${item.cached_text || '0 MB'}</td><td style="text-align:center">${item.status}</td>`;
       qBody.appendChild(tr);
     }
 

@@ -14,6 +14,9 @@ BASE_DIR = "/vol1/1000/游戏缓存/steamprefill"
 CACHE_DIR = "/vol1/1000/游戏缓存/lancache/cache"
 ACCESS_LOG = "/vol1/1000/游戏缓存/lancache/logs/access.log"
 LOG_FILE = os.path.join(BASE_DIR, "prefill.log")
+APP_LOG_FILE = os.path.join(BASE_DIR, "SteamPrefill-3.7.2-linux-x64/app.log")
+TOTALS_FILE = os.path.join(BASE_DIR, "app_totals.json")
+_TOTALS_CACHE = {"sig": None, "data": {}}
 APPS_FILE = os.path.join(BASE_DIR, "SteamPrefill-3.7.2-linux-x64/Config/selectedAppsToPrefill.json")
 DEPOTS_FILE = os.path.join(BASE_DIR, "SteamPrefill-3.7.2-linux-x64/Config/successfullyDownloadedDepots.json")
 QUEUE_FILE = os.path.join(BASE_DIR, "queue_apps.json")
@@ -89,6 +92,95 @@ def _write_id_list(path, appids):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(appids, f)
     os.replace(tmp, path)
+
+
+def _norm_game_name(s):
+    s = re.sub(r"\s*\([^)]*\)\s*$", "", str(s or ""))
+    s = s.replace("™", "").replace("®", "")
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def load_app_totals():
+    sig = None
+    if os.path.exists(APP_LOG_FILE):
+        try:
+            st = os.stat(APP_LOG_FILE)
+            sig = (st.st_mtime, st.st_size)
+        except Exception:
+            sig = None
+    if _TOTALS_CACHE["sig"] is not None and _TOTALS_CACHE["sig"] == sig and _TOTALS_CACHE["data"]:
+        return dict(_TOTALS_CACHE["data"])
+    totals = {}
+    if os.path.exists(TOTALS_FILE):
+        try:
+            with open(TOTALS_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+                if isinstance(d, dict):
+                    totals.update({str(k): float(v) for k, v in d.items()})
+        except Exception:
+            pass
+    if sig is not None:
+        cur = ""
+        try:
+            with open(APP_LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    m = re.search(r"Starting\s+(.+)$", ln)
+                    if m:
+                        cand = m.group(1).strip()
+                        if not cand.lower().startswith("login"):
+                            cur = _norm_game_name(cand)
+                        continue
+                    m2 = re.search(r"Downloading\s+([0-9.]+)\s*(GiB|MiB|KiB|GB|MB|KB)\s+from\s+\d+\s+chunks", ln)
+                    if m2 and cur:
+                        val = float(m2.group(1))
+                        unit = m2.group(2)
+                        if unit in ("GiB", "GB"):
+                            mb = val * 1024.0
+                        elif unit in ("KiB", "KB"):
+                            mb = val / 1024.0
+                        else:
+                            mb = val
+                        totals[cur] = round(mb, 2)
+        except Exception:
+            pass
+        try:
+            tmp = f"{TOTALS_FILE}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(totals, f, ensure_ascii=False)
+            os.replace(tmp, TOTALS_FILE)
+        except Exception:
+            pass
+    _TOTALS_CACHE["sig"] = sig
+    _TOTALS_CACHE["data"] = dict(totals)
+    return totals
+
+
+def match_total_mb(name, totals_map):
+    n = _norm_game_name(name)
+    if not n:
+        return 0.0
+    if n in totals_map:
+        return float(totals_map[n])
+    for k, v in totals_map.items():
+        if k and (k in n or n.startswith(k[:8])):
+            return float(v)
+    return 0.0
+
+
+def fmt_size(mb):
+    if mb >= 1024:
+        return f"{mb/1024:.2f} GB"
+    if mb >= 1:
+        return f"{int(mb)} MB"
+    return "0 MB"
+
+
+def fmt_size_pair(total_mb, downloaded_mb):
+    if total_mb >= 1:
+        if total_mb >= 1024 and downloaded_mb >= 1024:
+            return f"{total_mb/1024:.2f} / {downloaded_mb/1024:.2f} GB"
+        return f"{fmt_size(total_mb)} / {fmt_size(downloaded_mb)}"
+    return f"-- / {fmt_size(downloaded_mb)}"
 
 
 def load_queue_apps():
@@ -516,6 +608,7 @@ class Handler(BaseHTTPRequestHandler):
             log_info = parse_log()
             completed_set = set(log_info["completed"])
             cur_game = log_info["current_game"]
+            totals_map = load_app_totals()
             with STATE_LOCK:
                 idx = dict(CACHE_INDEX)
             items = []
@@ -523,10 +616,18 @@ class Handler(BaseHTTPRequestHandler):
                 name = resolve_app_name(aid, names_cache)
                 cinfo = get_app_cache_info(aid, idx)
                 mb = cinfo["cached_mb"]
-                cached_text = f"{mb/1024:.2f} GB" if mb >= 1024 else (f"{int(mb)} MB" if mb >= 1 else "0 MB")
-                sz_txt = f" ({cached_text})" if mb >= 1 else ""
+                total_mb = match_total_mb(name, totals_map)
+                is_cur = bool(cur_game and (cur_game.lower() in name.lower() or name.lower().startswith(cur_game.lower()[:8])))
+                if cinfo["cached_complete"] and mb > total_mb:
+                    total_mb = mb
+                elif is_cur and total_mb < 1 and log_info["progress"] >= 5 and mb >= 10:
+                    total_mb = mb / (log_info["progress"] / 100.0)
+                dl_text = fmt_size(mb)
+                total_text = fmt_size(total_mb) if total_mb >= 1 else "--"
+                cached_text = fmt_size_pair(total_mb, mb)
+                sz_txt = f" ({dl_text})" if mb >= 1 else ""
                 status = "等待中"
-                if cur_game and (cur_game.lower() in name.lower() or name.lower().startswith(cur_game.lower()[:8])):
+                if is_cur:
                     status = f"下载中 {log_info['progress']}%{sz_txt}" if WORKER_RUNNING else f"已暂停{sz_txt}"
                 elif cinfo["cached_complete"] or any(c.lower() in name.lower() for c in completed_set):
                     status = "已缓存/最新"
@@ -536,6 +637,9 @@ class Handler(BaseHTTPRequestHandler):
                     "appid": aid,
                     "name": name,
                     "cached_text": cached_text,
+                    "total_text": total_text,
+                    "downloaded_text": dl_text,
+                    "total_mb": round(total_mb, 2),
                     "status": status,
                     "cached_complete": cinfo["cached_complete"],
                     "cached_mb": mb,
