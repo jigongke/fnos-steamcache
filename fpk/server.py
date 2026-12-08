@@ -133,7 +133,7 @@ def load_cache_index():
 
 
 def save_cache_index(idx):
-    tmp = INDEX_FILE + ".tmp"
+    tmp = f"{INDEX_FILE}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(idx, f, ensure_ascii=False)
     os.replace(tmp, INDEX_FILE)
@@ -761,7 +761,7 @@ if __name__ == "__main__":
         WWW_DIR = args.www
 
     load_queue_apps()
-    refresh_cache_index()
+    CACHE_INDEX.update(load_cache_index())
     threading.Thread(target=sampler_loop, daemon=True).start()
 
     if args.sock:
