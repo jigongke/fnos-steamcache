@@ -100,26 +100,13 @@ run_verify_worker() {
 
 ATTEMPT_LOG="$WORK_DIR/last_attempt.log"
 
-# 先用自动匹配（与 .233 加速出口 IP 一致，避免国内 CDN 403），失败再尝试香港/东京/新加坡节点
-echo "[VERIFY] 使用自动匹配节点 AppID=${APPID} mode=${MODE}..."
-start_ts=$(date +%s)
-rc=0
-run_verify_worker "${EXTRA_ARGS[@]}" 2>&1 | tee "$ATTEMPT_LOG" || rc=${PIPESTATUS[0]}
-if [ "$rc" -eq 0 ] && ! grep -qE "Unable to download manifests!|Skipping app\.\.\." "$ATTEMPT_LOG"; then
-  exit 0
-fi
-elapsed=$(( $(date +%s) - start_ts ))
-if [ "$elapsed" -ge 120 ]; then
-  echo "[VERIFY] 已运行 ${elapsed}s，停止继续换节点重试（避免大游戏重复从 0% 重扫）"
-  exit 1
-fi
-
-ALT_CELLS=(151 34 153 47 48)
+# 直接优先香港(151)/东京(34)/新加坡(153)官方 CDN，避免大陆三方 CDN 拉清单报 403
+ALT_CELLS=(151 34 153)
 attempt=0
 for cid in "${ALT_CELLS[@]}"; do
   attempt=$((attempt + 1))
   start_ts=$(date +%s)
-  echo "[VERIFY] 切换备用节点 CellID=${cid} (${attempt}/5) AppID=${APPID} mode=${MODE}..."
+  echo "[VERIFY] 使用官方节点 CellID=${cid} (${attempt}/3) AppID=${APPID} mode=${MODE}..."
   rc=0
   run_verify_worker "${EXTRA_ARGS[@]}" --cellid "$cid" 2>&1 | tee "$ATTEMPT_LOG" || rc=${PIPESTATUS[0]}
   if [ "$rc" -eq 0 ] && ! grep -qE "Unable to download manifests!|Skipping app\.\.\." "$ATTEMPT_LOG"; then

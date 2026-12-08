@@ -31,23 +31,17 @@ run_worker() {
 }
 
 if [ "${1:-}" = "prefill" ]; then
-  start_ts=$(date +%s)
-  echo "[PREFILL] 使用自动匹配节点（经 mihomo 拉清单，分片直连 Lancache）..."
-  if run_worker "$@"; then
-    exit 0
-  fi
-  elapsed=$(( $(date +%s) - start_ts ))
-  if [ "$elapsed" -ge 120 ]; then
-    echo "[PREFILL] 已运行 ${elapsed}s，停止继续换节点重试（避免大游戏重复从 0% 重扫）"
-    exit 1
-  fi
+  ATTEMPT_LOG="/vol1/1000/游戏缓存/steamprefill/prefill_attempt.log"
+  # 直接优先香港(151)/东京(34)/新加坡(153)官方 CDN，避免大陆三方 CDN 拉清单报 403
   ALT_CELLS=(151 34 153)
   attempt=0
   for cid in "${ALT_CELLS[@]}"; do
     attempt=$((attempt + 1))
     start_ts=$(date +%s)
-    echo "[PREFILL] 切换备用节点 CellID=${cid} (${attempt}/3)..."
-    if run_worker "$@" --cellid "$cid"; then
+    echo "[PREFILL] 使用官方节点 CellID=${cid} (${attempt}/3)（出口 .233，分片直连 Lancache）..."
+    rc=0
+    run_worker "$@" --cellid "$cid" 2>&1 | tee "$ATTEMPT_LOG" || rc=${PIPESTATUS[0]}
+    if [ "$rc" -eq 0 ] && ! grep -qE "Unable to download manifests!|Skipping app\.\.\." "$ATTEMPT_LOG"; then
       exit 0
     fi
     elapsed=$(( $(date +%s) - start_ts ))
@@ -55,6 +49,7 @@ if [ "${1:-}" = "prefill" ]; then
       echo "[PREFILL] CellID=${cid} 已运行 ${elapsed}s，停止继续换节点重试（避免大游戏重复从 0% 重扫）"
       exit 1
     fi
+    echo "[PREFILL] CellID=${cid} 未完成或拉取清单失败（耗时 ${elapsed}s），切换下一个节点..."
   done
   exit 1
 else
