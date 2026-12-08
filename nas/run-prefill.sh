@@ -26,9 +26,9 @@ apply_rate() {
   else
     local mbit="${RATE%mbit}"
     local total_kb=$(( mbit * 128 ))
-    local per_conn_kb=$(( total_kb / 8 ))
-    if [ "$per_conn_kb" -lt 32 ]; then
-      per_conn_kb=32
+    local per_conn_kb=$(( total_kb / 32 ))
+    if [ "$per_conn_kb" -lt 16 ]; then
+      per_conn_kb=16
     fi
     docker exec lancache-monolithic bash -c "echo 'proxy_limit_rate ${per_conn_kb}k;' > /etc/nginx/conf.d/99_prefill_rate.conf && nginx -t >/dev/null 2>&1 && nginx -s reload"
   fi

@@ -550,7 +550,7 @@ def apply_nginx_rate(rate_mb):
             capture_output=True, timeout=5
         )
         return
-    per_conn_kb = max(32, int(round(rate_mb * 1024 / 8)))
+    per_conn_kb = max(16, int(round(rate_mb * 1024 / 32)))
     cmd = f"echo 'proxy_limit_rate {per_conn_kb}k;' > /etc/nginx/conf.d/99_prefill_rate.conf && nginx -t >/dev/null 2>&1 && nginx -s reload"
     subprocess.run(["docker", "exec", "lancache-monolithic", "bash", "-c", cmd], capture_output=True, timeout=5)
 
