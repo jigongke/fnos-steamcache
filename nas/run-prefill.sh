@@ -20,8 +20,8 @@ run_worker() {
     --ip 192.168.31.235 \
     --dns 192.168.31.234 \
     -e DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
-    -e HTTP_PROXY=http://192.168.31.233:17890 \
-    -e HTTPS_PROXY=http://192.168.31.233:17890 \
+    -e HTTP_PROXY=http://192.168.31.236:7890 \
+    -e HTTPS_PROXY=http://192.168.31.236:7890 \
     -e NO_PROXY=192.168.31.233,192.168.31.234,192.168.31.236,127.0.0.1,localhost,lancache.steamcontent.com,.lancache.net \
     -e PREFILL_RATE="$RATE" \
     -v /vol1/1000/游戏缓存/steamprefill:/steamprefill \
@@ -31,24 +31,32 @@ run_worker() {
 }
 
 if [ "${1:-}" = "prefill" ]; then
-  CN_CELLS=(47 48 49 50 144 143 141 113 145 146)
+  start_ts=$(date +%s)
+  echo "[PREFILL] 使用自动匹配节点（经 mihomo 拉清单，分片直连 Lancache）..."
+  if run_worker "$@"; then
+    exit 0
+  fi
+  elapsed=$(( $(date +%s) - start_ts ))
+  if [ "$elapsed" -ge 120 ]; then
+    echo "[PREFILL] 已运行 ${elapsed}s，停止继续换节点重试（避免大游戏重复从 0% 重扫）"
+    exit 1
+  fi
+  ALT_CELLS=(151 34 153)
   attempt=0
-  for cid in "${CN_CELLS[@]}"; do
+  for cid in "${ALT_CELLS[@]}"; do
     attempt=$((attempt + 1))
     start_ts=$(date +%s)
-    echo "[CN-CDN] 尝试国内节点 CellID=${cid} (${attempt}/10)..."
+    echo "[PREFILL] 切换备用节点 CellID=${cid} (${attempt}/3)..."
     if run_worker "$@" --cellid "$cid"; then
       exit 0
     fi
     elapsed=$(( $(date +%s) - start_ts ))
     if [ "$elapsed" -ge 120 ]; then
-      echo "[CN-CDN] CellID=${cid} 已运行 ${elapsed}s，停止继续换节点重试（避免大游戏重复从 0% 重扫）"
+      echo "[PREFILL] CellID=${cid} 已运行 ${elapsed}s，停止继续换节点重试（避免大游戏重复从 0% 重扫）"
       exit 1
     fi
-    echo "[CN-CDN] CellID=${cid} 未完成或连接异常（耗时 ${elapsed}s），切换下一个节点..."
   done
-  echo "[CN-CDN] 10 次国内节点尝试均未完成，回退默认自动分配..."
-  run_worker "$@"
+  exit 1
 else
   run_worker "$@"
 fi
