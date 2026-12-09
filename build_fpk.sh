@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-WORK="/tmp/steamcache-fpk"
+WORK="/tmp/steamcache-aio-fpk"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 cd "$WORK"
 /usr/trim/bin/fnpack create steamcache -t native
 BASE="$WORK/steamcache"
 
-mkdir -p "$BASE/app/server" "$BASE/app/www" "$BASE/app/ui/images"
-cp "$SCRIPT_DIR/server.py" "$BASE/app/server/server.py"
-cp "$SCRIPT_DIR/index.html" "$BASE/app/www/index.html"
+mkdir -p "$BASE/app/server" "$BASE/app/www" "$BASE/app/scripts" "$BASE/app/docker" "$BASE/app/ui/images"
+cp "$SCRIPT_DIR/app/server/server.py" "$BASE/app/server/server.py"
+cp "$SCRIPT_DIR/app/www/index.html" "$BASE/app/www/index.html"
+cp "$SCRIPT_DIR/app/scripts/"*.sh "$BASE/app/scripts/"
+cp "$SCRIPT_DIR/app/docker/Dockerfile.prefill" "$BASE/app/docker/Dockerfile.prefill"
 cp "$SCRIPT_DIR/manifest" "$BASE/manifest"
 cp "$SCRIPT_DIR/ui/config" "$BASE/app/ui/config"
 cp "$SCRIPT_DIR/config/privilege" "$BASE/config/privilege"
 cp "$SCRIPT_DIR/cmd/main" "$BASE/cmd/main"
-chmod +x "$BASE/app/server/server.py" "$BASE/cmd/main"
+chmod +x "$BASE/app/server/server.py" "$BASE/cmd/main" "$BASE/app/scripts/"*.sh
 
 python3 - <<'PY'
 import struct, zlib
@@ -46,7 +48,7 @@ def make_png(size, path):
     with open(path, "wb") as f:
         f.write(png)
 
-base = "/tmp/steamcache-fpk/steamcache"
+base = "/tmp/steamcache-aio-fpk/steamcache"
 make_png(64, f"{base}/ICON.PNG")
 make_png(256, f"{base}/ICON_256.PNG")
 make_png(64, f"{base}/app/ui/images/icon_64.png")
@@ -54,5 +56,5 @@ make_png(256, f"{base}/app/ui/images/icon_256.png")
 PY
 
 /usr/trim/bin/fnpack build --nosign -d "$BASE"
-cp -f "$WORK/steamcache.fpk" "$SCRIPT_DIR/steamcache.fpk"
-echo "Built: $SCRIPT_DIR/steamcache.fpk"
+cp -f "$WORK/steamcache.fpk" "$SCRIPT_DIR/steamcache-aio-2.0.0.fpk"
+echo "Built: $SCRIPT_DIR/steamcache-aio-2.0.0.fpk"

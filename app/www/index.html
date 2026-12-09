@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Steam 缓存库 · All-in-One</title>
+<style>
+  :root {
+    --bg-top:#171a21; --bg-main:#1b2838; --bg-card:#2a475e; --bg-panel:#16202d;
+    --bg-input:#0e141b; --text:#c7d5e0; --muted:#8f98a0; --blue:#66c0f4;
+    --net:#1a9fff; --disk:#55c42e; --green:#5c7e10; --red:#8b2626; --warn:#b87d14;
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg-main); color:var(--text); font-family:"Microsoft YaHei UI",system-ui,sans-serif; height:100vh; display:flex; flex-direction:column; overflow:hidden; }
+  .topbar { min-height:50px; background:var(--bg-top); display:flex; align-items:center; justify-content:space-between; padding:6px 16px; gap:10px; flex-shrink:0; flex-wrap:wrap; }
+  .topbar .title { font-size:16px; font-weight:700; color:#fff; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .top-right { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .conn { font-size:12px; color:var(--muted); }
+  .storage { font-size:12px; color:var(--blue); }
+
+  .hero { margin:10px 14px 8px; background:var(--bg-card); padding:14px 16px; border-radius:4px; flex-shrink:0; }
+  .hero-top { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:2px; font-size:12px; font-weight:700; background:var(--bg-top); color:var(--muted); }
+  .badge.run { background:var(--green); color:#fff; }
+  .game-title { font-size:20px; font-weight:700; color:#fff; margin:6px 0 4px; }
+  .pct-txt { font-size:13px; color:var(--text); }
+
+  .metrics-wrap { display:flex; flex-direction:column; align-items:flex-end; }
+  .metrics { display:flex; gap:24px; margin-bottom:6px; }
+  .metric-k { font-size:11px; font-weight:700; }
+  .metric-v { font-size:16px; font-weight:700; color:#fff; font-family:Consolas,monospace; }
+  canvas { background:var(--bg-input); border:1px solid #1f2d3d; display:block; border-radius:2px; }
+
+  .prog-bg { height:12px; background:var(--bg-input); border-radius:2px; overflow:hidden; margin:10px 0; }
+  .prog-fill { height:100%; width:0%; background:var(--blue); transition:width .3s; }
+
+  .ctrl { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:13px; }
+  button { border:0; border-radius:2px; padding:6px 12px; color:#fff; font-weight:700; cursor:pointer; font-size:12px; background:#2b5c82; }
+  button:hover { filter:brightness(1.12); }
+  .btn-green { background:var(--green); }
+  .btn-red { background:var(--red); }
+  .btn-warn { background:var(--warn); }
+  select, input[type="text"], input[type="password"] { background:var(--bg-input); color:#fff; border:1px solid #26384b; padding:5px 8px; border-radius:2px; font-size:12px; }
+
+  .split { flex:1; display:flex; min-height:0; margin:0 14px 12px; }
+  .pane-left { width:56%; min-width:340px; background:var(--bg-panel); display:flex; flex-direction:column; border-radius:4px; overflow:hidden; }
+  .sash { width:6px; cursor:col-resize; background:transparent; flex-shrink:0; }
+  .sash:hover { background:#2b5c82; }
+  .pane-right { flex:1; min-width:300px; background:var(--bg-panel); display:flex; flex-direction:column; border-radius:4px; overflow:hidden; }
+
+  .phead { background:var(--bg-top); padding:8px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .phead h3 { font-size:13px; color:var(--blue); }
+  .tbl-wrap { flex:1; overflow:auto; padding:6px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th { text-align:left; color:var(--blue); background:var(--bg-top); padding:7px 8px; position:sticky; top:0; }
+  td { padding:7px 8px; border-bottom:1px solid #1e2b3a; }
+  tr:hover { background:#203244; }
+  tr.sel { background:#2d4c66; color:#fff; }
+  .addbar { background:var(--bg-top); padding:8px 10px; display:flex; align-items:center; gap:8px; }
+
+  .tabs { display:flex; background:var(--bg-top); }
+  .tab { padding:9px 14px; font-size:13px; font-weight:700; color:var(--muted); cursor:pointer; }
+  .tab.active { background:var(--bg-card); color:#fff; }
+  .tab-body { flex:1; display:none; flex-direction:column; padding:10px; min-height:0; }
+  .tab-body.active { display:flex; }
+  .list-box { flex:1; overflow:auto; background:var(--bg-input); border:1px solid #223244; padding:4px; margin:8px 0; font-size:13px; }
+  .list-item { padding:6px 8px; cursor:pointer; border-radius:2px; }
+  .list-item:hover { background:#1e2f42; }
+  .list-item.sel { background:#2d4c66; color:#fff; }
+  pre.logs { flex:1; overflow:auto; background:var(--bg-input); padding:10px; font-family:Consolas,monospace; font-size:12px; line-height:1.45; white-space:pre-wrap; word-break:break-all; }
+
+  .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,.65); display:none; align-items:center; justify-content:center; z-index:120; }
+  .modal { background:var(--bg-card); padding:18px 20px; border-radius:4px; width:440px; max-width:95vw; max-height:92vh; overflow-y:auto; color:#fff; box-shadow:0 8px 24px rgba(0,0,0,.5); display:flex; flex-direction:column; gap:10px; }
+  .modal-btns { display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
+  .form-grid { display:grid; grid-template-columns:130px 1fr; gap:8px; align-items:center; font-size:12px; }
+  .form-grid input { width:100%; }
+
+  @media (max-width: 820px) {
+    html, body { height:auto; min-height:100vh; overflow-x:hidden; overflow-y:auto; -webkit-overflow-scrolling:touch; }
+    .topbar { padding:10px 12px; }
+    .hero { margin:8px 10px; padding:12px; }
+    .hero-top { flex-direction:column; gap:10px; }
+    .metrics-wrap { width:100%; align-items:stretch; }
+    .metrics { justify-content:space-between; gap:8px; width:100%; }
+    #chart { width:100% !important; height:76px; }
+    .split { flex-direction:column; flex:none; margin:0 10px 16px; gap:10px; }
+    .sash { display:none; }
+    .pane-left, .pane-right { width:100% !important; min-width:0; flex:none; }
+    .phead { flex-wrap:wrap; }
+    .phead h3 { width:100%; }
+    .phead > div { width:100%; display:flex; gap:6px; }
+    .phead button { flex:1; white-space:nowrap; padding:7px 6px; }
+    .tbl-wrap { max-height:360px; padding:4px; }
+    table { font-size:12px; }
+    th, td { padding:6px 5px; }
+    .list-box, pre.logs { min-height:220px; max-height:320px; }
+    .form-grid { grid-template-columns:1fr; gap:4px; }
+  }
+  @media (max-width: 520px) {
+    .tbl-wrap th:first-child, .tbl-wrap td:first-child { display:none; }
+  }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="title">
+      <span>STEAM NAS 缓存控制台 · All-in-One</span>
+      <span id="conn" class="conn">● 连接中...</span>
+    </div>
+    <div class="top-right">
+      <span id="storage" class="storage">缓存已用: -- | 剩余: --</span>
+      <button id="setupBtn" onclick="openSetupModal()">⚙ 环境配置</button>
+      <button id="loginBtn" onclick="openLoginModal()">🔑 Steam 登录</button>
+    </div>
+  </div>
+
+  <div class="hero">
+    <div class="hero-top">
+      <div>
+        <span id="badge" class="badge">空闲待机</span>
+        <div id="curGame" class="game-title">等待任务...</div>
+        <div id="pctTxt" class="pct-txt">当前游戏进度: 0%</div>
+      </div>
+      <div class="metrics-wrap">
+        <div class="metrics">
+          <div><div class="metric-k" style="color:var(--net)">❚❚ 网络</div><div id="netVal" class="metric-v">0.00 MB/s</div></div>
+          <div><div class="metric-k" style="color:var(--blue)">❚❚ 峰值</div><div id="peakVal" class="metric-v">0.00 MB/s</div></div>
+          <div><div class="metric-k" style="color:var(--disk)">— 磁盘写入</div><div id="diskVal" class="metric-v">0.00 MB/s</div></div>
+        </div>
+        <canvas id="chart" width="460" height="78"></canvas>
+      </div>
+    </div>
+    <div class="prog-bg"><div id="progFill" class="prog-fill"></div></div>
+    <div class="ctrl">
+      <button class="btn-green" onclick="startTask()">▶ 开始 / 应用限速</button>
+      <button class="btn-red" onclick="stopTask()">■ 停止拉取</button>
+      <span>限速:</span>
+      <select id="dlRate">
+        <option value="1">1 MB/s</option>
+        <option value="2" selected>2 MB/s</option>
+        <option value="5">5 MB/s</option>
+        <option value="10">10 MB/s</option>
+        <option value="0">不限速</option>
+      </select>
+      <label style="display:flex;align-items:center;gap:4px;">
+        <input id="cronEn" type="checkbox" /> 定时轮询
+      </label>
+      <select id="cronHr">
+        <option value="1">1 小时</option>
+        <option value="2">2 小时</option>
+        <option value="6" selected>6 小时</option>
+        <option value="12">12 小时</option>
+        <option value="24">24 小时</option>
+      </select>
+      <select id="cronRate">
+        <option value="1">1 MB/s</option>
+        <option value="2" selected>2 MB/s</option>
+        <option value="5">5 MB/s</option>
+        <option value="0">不限速</option>
+      </select>
+      <button onclick="saveCron()">保存轮询</button>
+    </div>
+  </div>
+
+  <div id="split" class="split">
+    <div id="paneLeft" class="pane-left">
+      <div class="phead">
+        <h3>缓存下载队列</h3>
+        <div style="display:flex;gap:6px;">
+          <button id="verifyBtn" onclick="openVerifyModal()">🔍 独立校验</button>
+          <button onclick="prioritizeSel()">⬆ 优先下载</button>
+          <button class="btn-red" onclick="removeSel()">移除</button>
+        </div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:80px">AppID</th><th>游戏名称</th><th style="width:142px;text-align:right">总大小 / 已下载</th><th style="width:130px;text-align:center">状态</th></tr></thead>
+          <tbody id="qBody"></tbody>
+        </table>
+      </div>
+      <div class="addbar">
+        <span style="font-size:12px;color:var(--muted)">AppID:</span>
+        <input id="appidIn" type="text" placeholder="例如 413150" style="width:120px" onkeydown="if(event.key==='Enter')addById()" />
+        <button class="btn-green" onclick="addById()">+ 添加</button>
+      </div>
+    </div>
+    <div id="sash" class="sash"></div>
+    <div class="pane-right">
+      <div class="tabs">
+        <div class="tab active" onclick="switchTab(0)">搜索添加游戏</div>
+        <div class="tab" onclick="switchTab(1)">实时日志</div>
+      </div>
+      <div id="tab0" class="tab-body active">
+        <div style="display:flex;gap:6px;">
+          <input id="searchIn" type="text" placeholder="输入中文或英文游戏名..." style="flex:1" onkeydown="if(event.key==='Enter')doSearch()" />
+          <button onclick="doSearch()">搜索商店</button>
+        </div>
+        <div id="searchList" class="list-box"></div>
+        <div style="text-align:right"><button class="btn-green" onclick="addFromSearch()">+ 加入队列</button></div>
+      </div>
+      <div id="tab1" class="tab-body">
+        <pre id="logs" class="logs"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- Alert Modal -->
+  <div id="modalBg" class="modal-bg"><div class="modal"><h3 id="modalTitle">提示</h3><p id="modalMsg" style="font-size:13px;line-height:1.5"></p><div class="modal-btns"><button onclick="closeModal()">确定</button></div></div></div>
+
+  <!-- Setup & Deploy Modal -->
+  <div id="setupModalBg" class="modal-bg" style="z-index:115;">
+    <div class="modal" style="width:620px;">
+      <h3>⚙ 环境配置与一键部署（Lancache + DNS + SteamPrefill）</h3>
+      <div id="stackSummary" style="font-size:12px;color:var(--blue);"></div>
+      <div class="form-grid">
+        <label>缓存存放目录</label><input id="sDataDir" type="text" />
+        <label>网卡名称 (自动探测)</label><input id="sNic" type="text" />
+        <label>NAS 宿主机 IP</label><input id="sHostIp" type="text" />
+        <label>局域网子网 / 网关</label><div style="display:flex;gap:6px;"><input id="sSubnet" type="text" /><input id="sGateway" type="text" /></div>
+        <label>Macvlan IP 段</label><input id="sIpRange" type="text" />
+        <label>缓存 / DNS IP</label><div style="display:flex;gap:6px;"><input id="sCacheIp" type="text" placeholder="缓存 IP" /><input id="sDnsIp" type="text" placeholder="DNS IP" /></div>
+        <label>预热 / 校验 IP</label><div style="display:flex;gap:6px;"><input id="sWorkerIp" type="text" placeholder="预热 IP" /><input id="sVerifyIp" type="text" placeholder="校验 IP" /></div>
+        <label>上游 DNS / 容量上限</label><div style="display:flex;gap:6px;"><input id="sUpDns" type="text" /><input id="sDiskSz" type="text" style="width:100px" /></div>
+        <label>可选 HTTP 代理</label><input id="sProxy" type="text" placeholder="留空直连，例如 http://192.168.1.2:7890" />
+      </div>
+      <pre id="deployLogs" class="logs" style="height:140px;max-height:26vh;"></pre>
+      <div class="modal-btns" style="justify-content:space-between;">
+        <div style="display:flex;gap:8px;">
+          <button onclick="saveOnlySettings()">仅保存配置</button>
+          <button class="btn-green" onclick="deployStack()">🚀 保存并一键部署</button>
+        </div>
+        <button onclick="document.getElementById('setupModalBg').style.display='none'">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive Steam Login Modal -->
+  <div id="loginModalBg" class="modal-bg" style="z-index:116;">
+    <div class="modal" style="width:600px;">
+      <h3>🔑 Steam 账号交互式登录（免 SSH）</h3>
+      <div style="font-size:12px;color:var(--muted);">点击「启动登录」后，根据下方提示依次输入 Steam 用户名、密码与 Steam Guard 验证码并点击发送（密码可勾选隐藏输入）。登录成功后即可关闭窗口。</div>
+      <pre id="loginLogs" class="logs" style="height:220px;max-height:40vh;"></pre>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <input id="loginIn" type="text" placeholder="输入用户名 / 密码 / 验证码..." style="flex:1" onkeydown="if(event.key==='Enter')sendLogin()" />
+        <label style="font-size:12px;white-space:nowrap;"><input id="maskPw" type="checkbox" onchange="document.getElementById('loginIn').type=this.checked?'password':'text'" /> 隐藏</label>
+        <button class="btn-green" onclick="sendLogin()">发送</button>
+      </div>
+      <div class="modal-btns" style="justify-content:space-between;">
+        <div style="display:flex;gap:8px;">
+          <button class="btn-green" onclick="startLogin()">▶ 启动登录</button>
+          <button class="btn-red" onclick="stopLogin()">■ 结束会话</button>
+        </div>
+        <button onclick="document.getElementById('loginModalBg').style.display='none'">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Independent Verify Modal -->
+  <div id="verifyModalBg" class="modal-bg" style="z-index:114;">
+    <div class="modal" style="width:620px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <h3>🔍 独立并发校验 / 更新</h3>
+        <span id="vBadge" class="badge">空闲</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <select id="vAppSel" style="flex:1;min-width:180px" onchange="if(this.value)document.getElementById('vAppIn').value=this.value;"></select>
+        <input id="vAppIn" type="text" placeholder="或输入 AppID" style="width:120px" />
+        <select id="vMode">
+          <option value="incremental" selected>增量检查更新</option>
+          <option value="force">强制完整校验</option>
+        </select>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:12px;">
+        <span id="vCurGame" style="color:var(--blue);font-weight:700;">等待启动...</span>
+        <span id="vPctTxt" style="color:var(--muted);">进度: 0%</span>
+      </div>
+      <div class="prog-bg" style="margin:0;"><div id="vProgFill" class="prog-fill"></div></div>
+      <pre id="vLogs" class="logs" style="height:200px;max-height:36vh;"></pre>
+      <div class="modal-btns" style="justify-content:space-between;">
+        <div style="display:flex;gap:8px;">
+          <button class="btn-green" onclick="startVerify()">▶ 开始校验</button>
+          <button class="btn-red" onclick="stopVerify()">■ 停止校验</button>
+        </div>
+        <button onclick="document.getElementById('verifyModalBg').style.display='none'">关闭（后台继续）</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+const PREFIX = location.pathname.startsWith('/app/steamcache') ? '/app/steamcache' : '';
+const req = (p, opt) => fetch(PREFIX + p, opt).then(r => r.json());
+let selAppId = null, selSearch = null, cachedApps = [], cronSynced = false, historyPts = [];
+
+function showModal(t, m) { document.getElementById('modalTitle').textContent = t; document.getElementById('modalMsg').textContent = m; document.getElementById('modalBg').style.display = 'flex'; }
+function closeModal() { document.getElementById('modalBg').style.display = 'none'; }
+function switchTab(i) { document.querySelectorAll('.tab').forEach((el, idx) => el.classList.toggle('active', idx === i)); document.querySelectorAll('.tab-body').forEach((el, idx) => el.classList.toggle('active', idx === i)); }
+function fmtBytes(b) { if (!b) return '0 B'; const u = ['B','KB','MB','GB','TB']; let i = 0, v = Number(b); while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; } return v.toFixed(2) + ' ' + u[i]; }
+
+async function openSetupModal() {
+  const { settings: s } = await req('/api/settings');
+  document.getElementById('sDataDir').value = s.data_dir || '';
+  document.getElementById('sNic').value = s.nic || '';
+  document.getElementById('sHostIp').value = s.host_ip || '';
+  document.getElementById('sSubnet').value = s.subnet || '';
+  document.getElementById('sGateway').value = s.gateway || '';
+  document.getElementById('sIpRange').value = s.ip_range || '';
+  document.getElementById('sCacheIp').value = s.cache_ip || '';
+  document.getElementById('sDnsIp').value = s.dns_ip || '';
+  document.getElementById('sWorkerIp').value = s.worker_ip || '';
+  document.getElementById('sVerifyIp').value = s.verify_ip || '';
+  document.getElementById('sUpDns').value = s.upstream_dns || '';
+  document.getElementById('sDiskSz').value = s.cache_disk_size || '1500g';
+  document.getElementById('sProxy').value = s.proxy_url || '';
+  document.getElementById('setupModalBg').style.display = 'flex';
+}
+function collectSettings() {
+  return {
+    data_dir: document.getElementById('sDataDir').value.trim(),
+    nic: document.getElementById('sNic').value.trim(),
+    host_ip: document.getElementById('sHostIp').value.trim(),
+    subnet: document.getElementById('sSubnet').value.trim(),
+    gateway: document.getElementById('sGateway').value.trim(),
+    ip_range: document.getElementById('sIpRange').value.trim(),
+    cache_ip: document.getElementById('sCacheIp').value.trim(),
+    dns_ip: document.getElementById('sDnsIp').value.trim(),
+    worker_ip: document.getElementById('sWorkerIp').value.trim(),
+    verify_ip: document.getElementById('sVerifyIp').value.trim(),
+    upstream_dns: document.getElementById('sUpDns').value.trim(),
+    cache_disk_size: document.getElementById('sDiskSz').value.trim(),
+    proxy_url: document.getElementById('sProxy').value.trim(),
+  };
+}
+async function saveOnlySettings() {
+  await req('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(collectSettings())});
+  showModal('成功', '配置已保存');
+}
+async function deployStack() {
+  await req('/api/stack/deploy', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(collectSettings())});
+  poll();
+}
+
+function openLoginModal() { document.getElementById('loginModalBg').style.display = 'flex'; pollLogin(); }
+async function startLogin() {
+  const res = await req('/api/login/start', {method:'POST', body:'{}'});
+  if (!res.ok) showModal('提示', res.message || '启动失败');
+  pollLogin();
+}
+async function sendLogin() {
+  const inp = document.getElementById('loginIn');
+  const txt = inp.value;
+  inp.value = '';
+  await req('/api/login/send', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text: txt})});
+  setTimeout(pollLogin, 400);
+}
+async function stopLogin() { await req('/api/login/stop', {method:'POST', body:'{}'}); pollLogin(); }
+async function pollLogin() {
+  if (document.getElementById('loginModalBg').style.display !== 'flex') return;
+  const d = await req('/api/login/status');
+  const el = document.getElementById('loginLogs');
+  el.textContent = d.output || (d.logged_in ? '✅ 检测到已存在 Steam 登录凭证 (account.config)，可直接开始缓存游戏。' : '点击「▶ 启动登录」开始交互式绑定 Steam 账号。');
+  el.scrollTop = el.scrollHeight;
+}
+
+function openVerifyModal() {
+  const sel = document.getElementById('vAppSel');
+  const prev = document.getElementById('vAppIn').value.trim() || String(selAppId || '');
+  sel.innerHTML = '<option value="">-- 从队列选择游戏 --</option>';
+  for (const it of cachedApps) { const o = document.createElement('option'); o.value = String(it.appid); o.textContent = `${it.appid} - ${it.name}`; sel.appendChild(o); }
+  if (prev) { sel.value = prev; document.getElementById('vAppIn').value = prev; }
+  document.getElementById('verifyModalBg').style.display = 'flex';
+}
+async function startVerify() {
+  const appid = (document.getElementById('vAppIn').value || document.getElementById('vAppSel').value || '').trim();
+  if (!/^\d+$/.test(appid)) { showModal('提示', '请选择游戏或输入有效 AppID'); return; }
+  const res = await req('/api/verify/start', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({appid:Number(appid), mode:document.getElementById('vMode').value})});
+  if (res.ok === false) showModal('提示', res.error || '启动失败');
+  poll();
+}
+async function stopVerify() { await req('/api/verify/stop', {method:'POST', body:'{}'}); poll(); }
+
+async function startTask() { await req('/api/start', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({rate_mb:Number(document.getElementById('dlRate').value)})}); poll(); }
+async function stopTask() { await req('/api/stop', {method:'POST', body:'{}'}); poll(); }
+async function saveCron() {
+  await req('/api/cron', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled:document.getElementById('cronEn').checked, interval_hours:Number(document.getElementById('cronHr').value), rate_mb:Number(document.getElementById('cronRate').value)})});
+  showModal('成功', '内置定时轮询设置已保存');
+}
+async function addApp(appid, name) {
+  const res = await req('/api/apps/add', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({appid:Number(appid), name:name||''})});
+  if (res.already_in_queue) showModal('提示', res.message);
+  poll();
+}
+function addById() { const v = document.getElementById('appidIn').value.trim(); if (/^\d+$/.test(v)) { addApp(v, ''); document.getElementById('appidIn').value = ''; } }
+async function removeSel() { if (!selAppId) return; await req('/api/apps/remove', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({appid:Number(selAppId)})}); selAppId = null; poll(); }
+async function prioritizeSel() { if (!selAppId) return; await req('/api/priority', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({appid:Number(selAppId), rate_mb:Number(document.getElementById('dlRate').value)})}); poll(); }
+async function doSearch() {
+  const q = document.getElementById('searchIn').value.trim(); if (!q) return;
+  const box = document.getElementById('searchList'); box.textContent = '搜索中...';
+  const res = await req('/api/search?q=' + encodeURIComponent(q));
+  box.innerHTML = ''; selSearch = null;
+  (res.results || []).forEach(it => {
+    const d = document.createElement('div'); d.className = 'list-item'; d.textContent = `[${it.appid}] ${it.name}`;
+    d.onclick = () => { selSearch = it; box.querySelectorAll('.list-item').forEach(n => n.classList.toggle('sel', n === d)); };
+    d.ondblclick = () => addApp(it.appid, it.name);
+    box.appendChild(d);
+  });
+  if (!(res.results || []).length) box.textContent = res.error ? ('搜索失败: ' + res.error) : '无匹配结果';
+}
+function addFromSearch() { if (selSearch) addApp(selSearch.appid, selSearch.name); }
+
+function drawChart() {
+  const cv = document.getElementById('chart'), ctx = cv.getContext('2d'), w = cv.width, h = cv.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.strokeStyle = '#1a2533'; [19, 39, 59].forEach(y => { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); });
+  if (!historyPts.length) return;
+  const maxV = Math.max(2, ...historyPts.map(p => Math.max(p.net_mb || 0, p.disk_mb || 0)));
+  const step = w / historyPts.length;
+  ctx.fillStyle = '#1a9fff';
+  historyPts.forEach((p, i) => { const bh = ((p.net_mb || 0) / maxV) * (h - 10); if (bh > 0.5) ctx.fillRect(i * step + 1, h - bh, Math.max(step - 2, 1), bh); });
+  ctx.strokeStyle = '#55c42e'; ctx.lineWidth = 2; ctx.beginPath();
+  historyPts.forEach((p, i) => { const y = h - ((p.disk_mb || 0) / maxV) * (h - 10) - 2; if (i === 0) ctx.moveTo(i * step + step / 2, y); else ctx.lineTo(i * step + step / 2, y); });
+  ctx.stroke();
+}
+
+async function poll() {
+  try {
+    const [st, ap, vf] = await Promise.all([req('/api/status'), req('/api/apps'), req('/api/verify/status')]);
+    cachedApps = ap.apps || [];
+    document.getElementById('conn').textContent = '● 已连接';
+    document.getElementById('conn').style.color = '#a4d007';
+    document.getElementById('storage').textContent = `缓存: ${fmtBytes(st.cache_bytes)} | 剩余: ${fmtBytes(st.vol1_free_bytes)}`;
+
+    const sk = st.stack || {};
+    const ready = sk.lancache_up && sk.dns_up && sk.prefill_bin && sk.prefill_img;
+    document.getElementById('setupBtn').className = ready ? '' : 'btn-warn';
+    document.getElementById('setupBtn').textContent = ready ? '⚙ 环境就绪' : '⚙ 待部署';
+    document.getElementById('loginBtn').className = sk.logged_in ? '' : 'btn-warn';
+    document.getElementById('loginBtn').textContent = sk.logged_in ? '🔑 已登录' : '🔑 Steam 登录';
+    document.getElementById('stackSummary').textContent = `Lancache: ${sk.lancache_up?'运行中':'未启动'} | DNS: ${sk.dns_up?'运行中':'未启动'} | SteamPrefill: ${(sk.prefill_bin&&sk.prefill_img)?'已就绪':'未初始化'} | Steam账号: ${sk.logged_in?'已登录':'未登录'}`;
+    if (sk.deploy && sk.deploy.lines) {
+      const dl = document.getElementById('deployLogs'); dl.textContent = sk.deploy.lines.join('\n'); dl.scrollTop = dl.scrollHeight;
+    }
+
+    const badge = document.getElementById('badge');
+    badge.textContent = st.running ? (st.worker_rate_mb === 0 ? '正在拉取 · 不限速' : `正在拉取 · 限速 ${st.worker_rate_mb || ''} MB/s`) : '空闲待机';
+    badge.className = st.running ? 'badge run' : 'badge';
+    document.getElementById('curGame').textContent = st.log.current_game || (st.running ? '准备中...' : '空闲待机');
+    document.getElementById('pctTxt').textContent = `当前游戏进度: ${st.log.progress || 0}%`;
+    document.getElementById('progFill').style.width = `${st.log.progress || 0}%`;
+    document.getElementById('netVal').textContent = `${Number(st.speed_mb || 0).toFixed(2)} MB/s`;
+    document.getElementById('peakVal').textContent = `${Number(st.peak_mb || 0).toFixed(2)} MB/s`;
+    document.getElementById('diskVal').textContent = `${Number(st.disk_mb || 0).toFixed(2)} MB/s`;
+    historyPts = st.history_points || []; drawChart();
+
+    if (!cronSynced && st.cron) {
+      cronSynced = true;
+      document.getElementById('cronEn').checked = !!st.cron.enabled;
+      document.getElementById('cronHr').value = String(st.cron.interval_hours || 6);
+      document.getElementById('cronRate').value = String(Math.round(st.cron.rate_mb || 2));
+    }
+    const qBody = document.getElementById('qBody'); qBody.innerHTML = '';
+    for (const it of cachedApps) {
+      const tr = document.createElement('tr');
+      if (String(it.appid) === String(selAppId)) tr.className = 'sel';
+      tr.onclick = () => { selAppId = it.appid; poll(); };
+      tr.innerHTML = `<td>${it.appid}</td><td>${it.name}</td><td style="text-align:right;white-space:nowrap">${it.cached_text || '0 MB'}</td><td style="text-align:center">${it.status}</td>`;
+      qBody.appendChild(tr);
+    }
+    const logsEl = document.getElementById('logs'); logsEl.textContent = (st.log.lines || []).join('\n');
+
+    document.getElementById('verifyBtn').textContent = vf.running ? `🔍 校验中 ${vf.progress||0}%` : '🔍 独立校验';
+    document.getElementById('verifyBtn').className = vf.running ? 'btn-green' : '';
+    document.getElementById('vBadge').textContent = vf.running ? `校验中 (${vf.appid})` : '空闲';
+    document.getElementById('vBadge').className = vf.running ? 'badge run' : 'badge';
+    document.getElementById('vCurGame').textContent = vf.current_game || vf.name || '等待启动...';
+    document.getElementById('vPctTxt').textContent = `进度: ${vf.progress || 0}%`;
+    document.getElementById('vProgFill').style.width = `${vf.progress || 0}%`;
+    document.getElementById('vLogs').textContent = (vf.lines || []).join('\n');
+    pollLogin();
+  } catch (e) {
+    document.getElementById('conn').textContent = '● 未连接';
+    document.getElementById('conn').style.color = '#e05d5d';
+  }
+}
+poll();
+setInterval(poll, 2000);
+</script>
+</body>
+</html>

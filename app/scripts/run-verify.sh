@@ -3,15 +3,21 @@ set -euo pipefail
 
 APPID="${1:-}"
 MODE="${2:-incremental}"
-LANG_VAL="${3:-schinese}"
+DATA_DIR="${SC_DATA_DIR:?SC_DATA_DIR required}"
+NET_NAME="${SC_NET_NAME:-lancache_macvlan}"
+CACHE_IP="${SC_CACHE_IP:?SC_CACHE_IP required}"
+DNS_IP="${SC_DNS_IP:?SC_DNS_IP required}"
+VERIFY_IP="${SC_VERIFY_IP:?SC_VERIFY_IP required}"
+PROXY_URL="${SC_PROXY_URL:-}"
+PREFILL_VER="3.7.2"
 
 if [ -z "$APPID" ] || ! [[ "$APPID" =~ ^[0-9]+$ ]]; then
   echo "[VERIFY] 无效的 AppID: $APPID"
   exit 1
 fi
 
-BASE="/vol1/1000/游戏缓存/steamprefill"
-MAIN_CFG="$BASE/SteamPrefill-3.7.2-linux-x64/Config"
+BASE="$DATA_DIR/steamprefill"
+MAIN_CFG="$BASE/SteamPrefill-${PREFILL_VER}-linux-x64/Config"
 WORK_DIR="$BASE/verify_work"
 WORK_CFG="$WORK_DIR/Config"
 WORK_APPLOG="$WORK_DIR/app.log"
@@ -81,26 +87,27 @@ fi
 
 run_verify_worker() {
   docker rm -f steamprefill-verify >/dev/null 2>&1 || true
+  local proxy_args=()
+  if [ -n "$PROXY_URL" ]; then
+    proxy_args+=(-e "HTTP_PROXY=$PROXY_URL" -e "HTTPS_PROXY=$PROXY_URL")
+  fi
   docker run --rm \
     --name steamprefill-verify \
-    --network lancache_macvlan \
-    --ip 192.168.31.237 \
-    --dns 192.168.31.234 \
+    --network "$NET_NAME" \
+    --ip "$VERIFY_IP" \
+    --dns "$DNS_IP" \
     -e DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
-    -e HTTP_PROXY=http://192.168.31.233:17890 \
-    -e HTTPS_PROXY=http://192.168.31.233:17890 \
-    -e NO_PROXY=192.168.31.233,192.168.31.234,192.168.31.236,127.0.0.1,localhost,lancache.steamcontent.com,.lancache.net \
-    -v /vol1/1000/游戏缓存/steamprefill:/steamprefill \
-    -v "$WORK_CFG:/steamprefill/SteamPrefill-3.7.2-linux-x64/Config" \
-    -v "$WORK_APPLOG:/steamprefill/SteamPrefill-3.7.2-linux-x64/app.log" \
-    -w /steamprefill/SteamPrefill-3.7.2-linux-x64 \
+    "${proxy_args[@]}" \
+    -e "NO_PROXY=${CACHE_IP},${DNS_IP},127.0.0.1,localhost,lancache.steamcontent.com,.lancache.net" \
+    -v "$BASE:/steamprefill" \
+    -v "$WORK_CFG:/steamprefill/SteamPrefill-${PREFILL_VER}-linux-x64/Config" \
+    -v "$WORK_APPLOG:/steamprefill/SteamPrefill-${PREFILL_VER}-linux-x64/app.log" \
+    -w "/steamprefill/SteamPrefill-${PREFILL_VER}-linux-x64" \
     steamprefill-runtime:local \
     ./SteamPrefill prefill "$@"
 }
 
 ATTEMPT_LOG="$WORK_DIR/last_attempt.log"
-
-# 直接优先香港(151)/东京(34)/新加坡(153)官方 CDN，避免大陆三方 CDN 拉清单报 403
 ALT_CELLS=(151 34 153)
 attempt=0
 for cid in "${ALT_CELLS[@]}"; do
@@ -119,4 +126,5 @@ for cid in "${ALT_CELLS[@]}"; do
   fi
   echo "[VERIFY] CellID=${cid} 未完成或拉取清单失败（耗时 ${elapsed}s），切换下一个节点..."
 done
-exit 1
+echo "[VERIFY] 尝试默认自动分配节点..."
+run_verify_worker "${EXTRA_ARGS[@]}"

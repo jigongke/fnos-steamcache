@@ -1,0 +1,11 @@
+appname               = steamcache
+version               = 2.0.0
+display_name          = Steam 缓存库 (All-in-One)
+desc                  = 飞牛 NAS 开箱即用 Steam 局域网游戏缓存一体包：内置 Lancache + Steam-Only DNS + SteamPrefill 一键部署向导、Web 端交互式 Steam 登录、总大小/已下载进度、零丢包平滑热限速、独立并发校验与手机竖屏适配。
+changelog             = 2.0.0：全新 All-in-One 开箱即用架构，整合 Lancache、DNS、SteamPrefill 与内置定时调度，新增 Web 端环境配置与交互式 Steam 登录（0 SSH），全面去除硬编码路径与网段。
+platform              = x86
+source                = thirdparty
+maintainer            = jigongke
+distributor           = jigongke
+desktop_uidir         = ui
+desktop_applaunchname = steamcache.Application

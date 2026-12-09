@@ -1,0 +1,4 @@
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates libicu72 libstdc++6 libssl3 zlib1g iproute2 curl unzip \
+    && rm -rf /var/lib/apt/lists/*
